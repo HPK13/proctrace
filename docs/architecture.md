@@ -16,11 +16,11 @@ Collection, lineage, enrichment and detection are identical in both modes. The `
 
 ## Collector
 
-`collector.Collector` is the extension point. `Snapshot` polls the process table every `scan_interval` and emits processes it has not seen before, keyed on PID + start time so a reused PID counts as a new process. The previous snapshot is kept, so a parent that exited between scans can still be named.
+`collector.Collector` is the extension point, and `collector.New` picks one from the `collector` setting. Both implementations emit each new process once, call `OnExit` when one ends, and call `OnScan` with the full live table every `scan_interval` (which keeps `state.json` current).
 
-Windows: `CreateToolhelp32Snapshot` gives PID, PPID and name. Each process is then opened with `PROCESS_QUERY_LIMITED_INFORMATION` (the least access that works) for `GetProcessTimes`, `QueryFullProcessImageNameW` and `NtQueryInformationProcess(ProcessCommandLineInformation)`.
+**ETW** (`etw_windows.go`, 64-bit Windows, admin) starts a real-time trace session named `proctrace` and enables `Microsoft-Windows-Kernel-Process` for process events. Windows calls back on a dedicated thread for every event; the callback copies the fields it needs, decoded by name with TDH from the provider's manifest, and queues them to the collector goroutine, which keeps the live process table, links parents and emits. Each start event is logged from the thread that called CreateProcess, so the event header's process ID is the **real creator**; comparing it with the claimed parent detects parent-PID spoofing. The start event has no command line, so it's read from the new process immediately. Kernel paths (`\Device\HarddiskVolume3\...`) are mapped to drive letters. A session left behind by a crashed agent is replaced on start, and the session is stopped on exit.
 
-Known gap: anything that starts and exits within one interval is missed. The planned ETW collector removes this gap. It subscribes to the `Microsoft-Windows-Kernel-Process` provider, receives every start event with the command line and the *actual* creating process ID, and so also makes PPID-spoofing detection possible.
+**Snapshot** polls `CreateToolhelp32Snapshot` (Windows) or `/proc` (Linux) every `scan_interval` and emits processes not seen before, keyed on PID + start time so a reused PID counts as a new process. It misses anything that starts and exits between two scans. Each process is opened with `PROCESS_QUERY_LIMITED_INFORMATION` (the least access that works) for `GetProcessTimes`, `QueryFullProcessImageNameW` and `NtQueryInformationProcess(ProcessCommandLineInformation)`; the ETW collector uses the same calls.
 
 ## Lineage
 
@@ -46,9 +46,14 @@ After detection and before output, command lines go through `internal/redact`, w
 - `File`: JSONL file with size-based rotation (`.1`).
 - `Forwarder`: appends to a spool file. On each flush the spool is renamed to `.inflight` and POSTed as NDJSON. Bytes are dropped from `.inflight` only after a 2xx response. Writes never block on the network, and a crash or outage loses nothing that reached the spool.
 
+## State file
+
+Alongside the event log, the agent keeps a table of the processes currently running (`internal/state`). Each process is recorded with its analysis when first seen, and removed when a scan no longer finds it. After every scan the table is written to `state.json`, atomically (temporary file, then rename), so viewers such as the GUI can draw a live tree by reading a file. They never connect to the agent, which keeps no listening port. The format is in [schema.md](schema.md).
+
 ## Self-protection
 
 - **Unsafe-install check:** when running elevated, the agent checks the owner and access list of its executable and folder, config, custom rules, certificates and data folder. If any non-admin principal can write to them, it refuses to start.
+- **Private data folder:** when elevated, the agent restricts `data_dir` on every start to SYSTEM, Administrators and an optional read-only viewers group, removing the read access every user inherits from Program Files.
 - **Confined output:** output file settings must be bare file names inside `data_dir`, which resolves relative to the executable, never the current directory.
 - **DLL loading:** Windows DLLs are loaded by absolute System32 path (`internal/winapi`), so a DLL planted next to the exe is never loaded.
 

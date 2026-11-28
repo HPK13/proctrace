@@ -26,6 +26,12 @@ func withOriginal(p event.Process, original string) event.Process {
 	return p
 }
 
+// spoofed sets the real creator reported by ETW (the parent PID is 1000).
+func spoofed(p event.Process, creatorPID int, name, path string) event.Process {
+	p.CreatorPID, p.CreatorName, p.CreatorExecutable = creatorPID, name, path
+	return p
+}
+
 // psEncode builds a PowerShell -EncodedCommand payload (Base64 of UTF-16LE).
 func psEncode(script string) string {
 	u := utf16.Encode([]rune(script))
@@ -71,6 +77,11 @@ func TestDefaultRules(t *testing.T) {
 		{"real iexplore is not a lookalike", proc("iexplore.exe", `C:\Program Files\Internet Explorer\iexplore.exe`, "", "explorer.exe"), nil},
 		{"real taskhost in System32 (Windows 7)", proc("taskhost.exe", sys+"taskhost.exe", "", "services.exe"), nil},
 		{"taskhost outside System32", proc("taskhost.exe", `D:\taskhost.exe`, "", "explorer.exe"), []string{"PT-W005"}},
+		{"spoofed parent", spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 666, "evil.exe", `C:\Users\bob\evil.exe`), []string{"PT-W016"}},
+		{"UAC elevation by svchost is not spoofing", spoofed(proc("mmc.exe", sys+"mmc.exe", "mmc.exe", "explorer.exe"), 900, "svchost.exe", sys+"svchost.exe"), nil},
+		{"fake svchost outside System32 is still spoofing", spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 666, "svchost.exe", `C:\Users\Public\svchost.exe`), []string{"PT-W016"}},
+		{"creator equals parent", spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 1000, "explorer.exe", `C:\Windows\explorer.exe`), nil},
+		{"no creator known (snapshot collector)", proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), nil},
 		{"real explorer is not a lookalike", proc("explorer.exe", `C:\Windows\explorer.exe`, "", "userinit.exe"), nil},
 
 		// Evasion cases fixed in v0.2.
@@ -126,6 +137,18 @@ func TestEditDistance(t *testing.T) {
 		if got := editDistance(c.a, c.b); got != c.want {
 			t.Errorf("editDistance(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestSpoofReason(t *testing.T) {
+	e, err := Load(rules.Default, "embedded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dets, _ := e.Evaluate(spoofed(proc("cmd.exe", "", "", "explorer.exe"), 666, "evil.exe", `C:\evil.exe`))
+	want := "created by evil.exe (PID 666) but claims parent explorer.exe (PID 1000)"
+	if len(dets) != 1 || dets[0].Reason != want {
+		t.Fatalf("got %v, want reason %q", dets, want)
 	}
 }
 

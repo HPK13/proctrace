@@ -80,9 +80,20 @@ func (t *Tracker) Observe(p event.Process, dets []event.Detection, score int) {
 	t.live[keyOf(p)] = Entry{
 		Process:   p,
 		RiskScore: score,
-		Proctrace: event.Analysis{SchemaVersion: event.SchemaVersion, ParentStatus: p.ParentStatus, Detections: dets},
+		Proctrace: event.NewAnalysis(p, dets),
 		FirstSeen: t.now().UTC(),
 	}
+}
+
+// Remove drops one process that has exited and returns what was recorded
+// for it, so the caller can report how it was scored.
+func (t *Tracker) Remove(p event.Process) (Entry, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := keyOf(p)
+	e, ok := t.live[k]
+	delete(t.live, k)
+	return e, ok
 }
 
 // Prune drops every process that is not in alive (the latest scan).

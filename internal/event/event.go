@@ -71,6 +71,13 @@ type Process struct {
 	PPID int `json:"-"`
 	// ParentStatus is set by lineage.Link (see lineage.Status* constants).
 	ParentStatus string `json:"-"`
+
+	// Creator* identify the process that really called CreateProcess, as
+	// reported by the ETW collector (0 / "" when unknown). It differs from
+	// PPID when the parent was spoofed. Written under proctrace.creator_*.
+	CreatorPID        int    `json:"-"`
+	CreatorName       string `json:"-"`
+	CreatorExecutable string `json:"-"`
 }
 
 // Detection is one rule that matched a process.
@@ -116,10 +123,24 @@ type Analysis struct {
 	ParentStatus  string      `json:"parent_status"`
 	Detections    []Detection `json:"detections,omitempty"`
 
-	// CreatorPID is reserved for the ETW collector: the process that really
-	// created this one. It differs from process.parent.pid when the parent
+	// Creator* come from the ETW collector: the process that really created
+	// this one. creator_pid differs from process.parent.pid when the parent
 	// was spoofed (MITRE T1134.004).
-	CreatorPID int `json:"creator_pid,omitempty"`
+	CreatorPID        int    `json:"creator_pid,omitempty"`
+	CreatorName       string `json:"creator_name,omitempty"`
+	CreatorExecutable string `json:"creator_executable,omitempty"`
+}
+
+// NewAnalysis builds the proctrace block for p.
+func NewAnalysis(p Process, dets []Detection) Analysis {
+	return Analysis{
+		SchemaVersion:     SchemaVersion,
+		ParentStatus:      p.ParentStatus,
+		Detections:        dets,
+		CreatorPID:        p.CreatorPID,
+		CreatorName:       p.CreatorName,
+		CreatorExecutable: p.CreatorExecutable,
+	}
 }
 
 // Event is one output record.
@@ -167,6 +188,16 @@ func New(p Process, dets []Detection, score int, initial bool, host Host, versio
 		Host:      host,
 		Event:     meta,
 		Process:   p,
-		Proctrace: Analysis{SchemaVersion: SchemaVersion, ParentStatus: p.ParentStatus, Detections: dets},
+		Proctrace: NewAnalysis(p, dets),
 	}
+}
+
+// NewEnd builds the event for a process that exited (ECS event.type "end").
+// p.End and p.ExitCode are set when the collector knows them. dets and
+// score repeat what the process was flagged for when it started.
+func NewEnd(p Process, dets []Detection, score int, host Host, version string) Event {
+	ev := New(p, dets, score, false, host, version)
+	ev.Event.Type = []string{"end"}
+	ev.Event.Action = "process-ended"
+	return ev
 }
