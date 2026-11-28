@@ -1,9 +1,12 @@
 // Package collector produces process observations.
 //
-// v0 ships a polling Snapshot collector, which works everywhere but can miss
-// processes that live shorter than the scan interval. The planned ETW
-// collector (Microsoft-Windows-Kernel-Process) will implement the same
-// Collector interface and receive every process start as it happens.
+// Two collectors implement the same Collector interface:
+//   - ETW (Windows, admin): receives every process start and exit from the
+//     kernel as it happens, including the real creator process. See etw_windows.go.
+//   - Snapshot (everywhere): polls the process table, so it can miss
+//     processes that live shorter than the scan interval.
+//
+// New picks one according to the "collector" setting.
 package collector
 
 import (
@@ -27,11 +30,7 @@ type Collector interface {
 // Snapshot polls the OS process table and emits processes it has not seen.
 type Snapshot struct {
 	Interval time.Duration
-
-	// OnScan, if set, is called after each successful scan (and after emit
-	// has been called for that scan's new processes) with every process
-	// currently running. The state tracker uses it to drop exited processes.
-	OnScan func(all []event.Process)
+	Hooks
 
 	list func() ([]event.Process, error)
 }
@@ -91,6 +90,13 @@ func (s *Snapshot) Run(ctx context.Context, emit EmitFunc) error {
 				}
 				lineage.Link(&p, cur, prev)
 				emit(p, first)
+			}
+			if s.OnExit != nil {
+				for _, p := range prev { // gone since the last scan; exit time unknown
+					if !next[keyOf(p)] {
+						s.OnExit(p)
+					}
+				}
 			}
 			if s.OnScan != nil {
 				s.OnScan(procs)

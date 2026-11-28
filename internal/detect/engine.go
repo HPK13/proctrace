@@ -46,6 +46,12 @@ type Match struct {
 	LookalikeEdits   int      `json:"name_lookalike_edits,omitempty"` // exact edits for name_lookalike: 1 (default) or 2
 	NameNonASCII     bool     `json:"name_non_ascii,omitempty"`
 	ParentStatus     []string `json:"parent_status,omitempty"`
+
+	// Creator conditions need the ETW collector, which reports the process
+	// that really created this one.
+	ParentSpoofed     bool     `json:"parent_spoofed,omitempty"`      // creator differs from the claimed parent
+	CreatorName       []string `json:"creator_name,omitempty"`        // creator's name is in the list
+	CreatorPathPrefix []string `json:"creator_path_prefix,omitempty"` // creator's path starts with a value
 }
 
 // Rule is one detection.
@@ -171,6 +177,8 @@ type subject struct {
 	parentKnown bool
 	cmd         string // normalised command line
 	decoded     string // normalised -EncodedCommand payload, or ""
+	creator     string // lower-case creator name, or ""
+	creatorPath string // lower-case creator path, or ""
 }
 
 func newSubject(p event.Process) subject {
@@ -179,6 +187,9 @@ func newSubject(p event.Process) subject {
 		name: strings.ToLower(p.Name),
 		path: normPath(p.Executable),
 		cmd:  NormalizeCommandLine(p.CommandLine),
+
+		creator:     strings.ToLower(p.CreatorName),
+		creatorPath: normPath(p.CreatorExecutable),
 	}
 	if p.PE != nil {
 		s.original = normOriginal(p.PE.OriginalFileName)
@@ -322,6 +333,33 @@ func (m compiledMatch) eval(s subject) (string, bool) {
 			return "", false
 		}
 		why = append(why, "parent status "+s.p.ParentStatus)
+	}
+	if m.ParentSpoofed {
+		// PIDs 0 and 4 are the kernel, which creates the first processes itself.
+		if s.p.CreatorPID <= 4 || s.p.PPID <= 0 || s.p.CreatorPID == s.p.PPID {
+			return "", false
+		}
+		creator := fmt.Sprintf("PID %d", s.p.CreatorPID)
+		if s.p.CreatorName != "" {
+			creator = fmt.Sprintf("%s (PID %d)", s.p.CreatorName, s.p.CreatorPID)
+		}
+		parent := fmt.Sprintf("PID %d", s.p.PPID)
+		if s.parentKnown {
+			parent = fmt.Sprintf("%s (PID %d)", s.p.Parent.Name, s.p.PPID)
+		}
+		why = append(why, fmt.Sprintf("created by %s but claims parent %s", creator, parent))
+	}
+	if len(m.CreatorName) > 0 {
+		if s.creator == "" || !inFold(s.creator, m.CreatorName) {
+			return "", false
+		}
+		why = append(why, "creator "+s.p.CreatorName)
+	}
+	if len(m.CreatorPathPrefix) > 0 {
+		if s.creatorPath == "" || !hasAnyPrefix(s.creatorPath, m.CreatorPathPrefix) {
+			return "", false
+		}
+		why = append(why, "creator running from "+s.p.CreatorExecutable)
 	}
 	if len(why) == 0 { // a block with no conditions never matches
 		return "", false

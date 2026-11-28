@@ -80,3 +80,18 @@ func TestStateDisabledSkipsPathCheck(t *testing.T) {
 		t.Fatalf("disabled state rejected: %v", err)
 	}
 }
+
+func TestCollectorSetting(t *testing.T) {
+	for _, ok := range []string{"auto", "etw", "snapshot"} {
+		c := Default()
+		c.Collector = ok
+		if err := c.Validate(); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	c := Default()
+	c.Collector = "kernel"
+	if c.Validate() == nil {
+		t.Error("unknown collector accepted")
+	}
+}

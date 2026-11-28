@@ -1,5 +1,6 @@
 {
   "mode": "local",
+  "collector": "auto",
   "scan_interval": "2s",
   "data_dir": "data",
   "viewers_group": "proctrace Viewers",

@@ -21,3 +21,17 @@ func TestEventCarriesSchemaVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestEndEventAndCreator(t *testing.T) {
+	code := 3
+	p := Process{PID: 9, Name: "x.exe", ExitCode: &code, CreatorPID: 7, CreatorName: "evil.exe"}
+	b, err := json.Marshal(NewEnd(p, nil, 0, Host{}, "test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"type":["end"]`, `"action":"process-ended"`, `"exit_code":3`, `"creator_pid":7`, `"creator_name":"evil.exe"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("missing %s in %s", want, b)
+		}
+	}
+}

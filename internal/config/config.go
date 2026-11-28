@@ -77,7 +77,8 @@ type Forward struct {
 // Config is the whole agent configuration.
 type Config struct {
 	Mode         string   `json:"mode"`
-	ScanInterval Duration `json:"scan_interval"`
+	Collector    string   `json:"collector"`            // auto | etw | snapshot
+	ScanInterval Duration `json:"scan_interval"`        // polling interval; with ETW, how often state.json is refreshed
 	RulesPath    string   `json:"rules_path,omitempty"` // empty = rules built into the binary
 	DataDir      string   `json:"data_dir"`             // where all output files live
 	ViewersGroup string   `json:"viewers_group"`        // Windows group allowed to read data_dir; "" = admins only
@@ -94,6 +95,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Mode:         ModeLocal,
+		Collector:    "auto",
 		ScanInterval: Duration{2 * time.Second},
 		DataDir:      "data",
 		ViewersGroup: "proctrace Viewers",
@@ -136,6 +138,11 @@ func plainFileName(key, name string) error {
 
 // Validate checks for settings that cannot work or are unsafe.
 func (c Config) Validate() error {
+	switch c.Collector {
+	case "auto", "etw", "snapshot":
+	default:
+		return fmt.Errorf("collector must be \"auto\", \"etw\" or \"snapshot\", got %q", c.Collector)
+	}
 	if c.ScanInterval.Duration < 100*time.Millisecond {
 		return fmt.Errorf("scan_interval must be at least 100ms")
 	}

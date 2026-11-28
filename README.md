@@ -7,7 +7,18 @@ It runs in one of two modes from the same binary:
 - **Standalone:** writes events to a local JSONL file you can read, `jq`, or tail with Filebeat, Fluent Bit or the Wazuh agent.
 - **Forward:** spools events locally and ships them over HTTPS (optionally mutual TLS) to a central collector.
 
-> **Status: early development (v0.2).** Process collection currently polls the OS process table, which can miss processes that exit within the scan interval. Real-time ETW collection is the next milestone; see the [roadmap](#roadmap).
+> **Status: early development (v0.4).** On Windows with admin rights, proctrace receives every process start and exit from the kernel in real time (ETW). Elsewhere it polls the process table, which can miss processes that exit within the scan interval. See the [roadmap](#roadmap).
+
+## How it collects processes
+
+| Collector | When | What it sees |
+|---|---|---|
+| **ETW** (`Microsoft-Windows-Kernel-Process`) | Windows, 64-bit, running as admin; the default there | Every process start and exit as it happens, the exit code, and the process that **really** created each one, which exposes parent-PID spoofing |
+| **Snapshot** | Everywhere else, or `"collector": "snapshot"` | Polls every `scan_interval`; processes that start and exit in between are missed |
+
+`"collector": "auto"` (the default) uses ETW when it can start and falls back to snapshot otherwise; the start-up log says which one is running. One-off scans (`-once`) always take a snapshot.
+
+ETW's process-start event doesn't include the command line, so proctrace reads it from the new process the moment the event arrives. That works for all but the shortest-lived processes. A process that rewrites its own command line after starting (command-line spoofing) is still not detected.
 
 ## What it checks
 
@@ -32,6 +43,7 @@ For every process it records the PID, name, image path, command line, start time
 | PT-W012 / L001 | Web server spawning a shell (web shell) | T1505.003 |
 | PT-W013 / L002 | Binaries running from temp or other user-writable folders (low confidence; Defender excepted) | T1204 |
 | PT-W014 | Renamed system utility (OriginalFileName ≠ running name) | T1036.003 |
+| PT-W016 | Parent process spoofed: the real creator differs from the claimed parent (ETW only; UAC elevation excepted) | T1134.004 |
 
 Each matching rule adds a detection. The event's `risk_score` (0–100) is the top rule score plus 5 for each extra detection.
 
@@ -45,6 +57,12 @@ cd proctrace
 go build -o proctrace.exe ./cmd/proctrace
 
 proctrace.exe -once -alerts                  # one-off scan, print only flagged processes
+```
+
+To check which collector runs on a machine and what it sees, without rules or output files:
+
+```powershell
+proctrace.exe -debug-collector 30s
 ```
 
 A one-off scan run without admin rights works from anywhere, but can't read the paths or command lines of other users' and system processes. To run it elevated, install it first (next section).
@@ -70,6 +88,13 @@ icacls "C:\Program Files\proctrace" /setowner Administrators /T
 ```
 
 Events are written to `C:\Program Files\proctrace\data\`. If the check fails, proctrace lists each file and who can write to it. `-allow-unsafe-paths` overrides the check for testing only.
+
+The data folder holds every command line seen on the machine, so when running elevated, proctrace limits it to SYSTEM and Administrators on every start. To let your own account read it without admin rights (for example for the GUI), create the viewers group once and add yourself, then sign out and back in:
+
+```powershell
+net localgroup "proctrace Viewers" /add
+net localgroup "proctrace Viewers" $env:USERNAME /add
+```
 
 ## Privacy
 
@@ -113,6 +138,8 @@ Covered: `password=`/`token=`/`api_key=`-style values, `--password`/`--token` fl
 
 Field names follow the [Elastic Common Schema](https://www.elastic.co/guide/en/ecs/current/index.html) (`process.*`, `process.pe.*`, `event.*`, `host.*`), so the events can go into Elastic, OpenSearch, Wazuh or Sentinel without a custom parser.
 
+Besides the event log, the agent keeps `data\state.json`: the processes running right now, with their scores and detections, replaced after every scan. It's what the GUI reads. Both formats are versioned and documented in [docs/schema.md](docs/schema.md).
+
 ## Configuration
 
 See `configs/local.example.json` and `configs/forward.example.json`.
@@ -120,15 +147,18 @@ See `configs/local.example.json` and `configs/forward.example.json`.
 | Key | Meaning |
 |---|---|
 | `mode` | `local` or `forward` |
-| `scan_interval` | Polling interval, e.g. `"2s"` |
+| `collector` | `auto` (default), `etw` or `snapshot`; see [How it collects processes](#how-it-collects-processes) |
+| `scan_interval` | Polling interval, e.g. `"2s"`; with ETW, how often `state.json` is refreshed |
 | `rules_path` | Custom rule file (relative to the config file). Omit to use the built-in rules |
 | `data_dir` | Folder for all output files (relative to the executable). Default `data` |
+| `viewers_group` | Local Windows group given read access to `data_dir`. Default `proctrace Viewers`; `""` = admins only |
 | `only_alerts` | Output only processes that matched a rule |
 | `stdout` | Also print events to stdout |
 | `hash.enabled`, `hash.max_file_mb` | Hash executables; skip files larger than this |
 | `privacy.redact_command_lines` | Mask secrets in command lines (default `true`) |
 | `privacy.drop_command_lines` | Don't record command lines at all |
 | `privacy.max_command_line` | Truncate command lines to this many bytes (default 4096) |
+| `state.enabled`, `state.path` | Write the live process table to `state.json` in `data_dir` after every scan (default on) |
 | `local.path`, `local.max_size_mb` | Event file name inside `data_dir`, rotated to `.1` at the size limit |
 | `forward.url` | HTTPS endpoint that accepts NDJSON (`application/x-ndjson`); `https://` is required |
 | `forward.ca_file` | CA used to verify the collector |
@@ -180,6 +210,8 @@ A rule matches when **all** of its `match` conditions hold. Within a list, **any
 | `name_lookalike_edits` | Use 2 instead of 1 for `name_lookalike`; pair it with `path_prefix_not` for the Windows folders |
 | `name_non_ascii` | Name contains non-ASCII characters |
 | `parent_status` | Lineage result is in the list (`verified`, `pid_reused`, …) |
+| `parent_spoofed` | The real creator (from ETW) differs from the claimed parent |
+| `creator_name` / `creator_path_prefix` | The real creator's name is in the list / its path starts with a value; mainly for `except` |
 
 Add test cases for new rules in `internal/detect/engine_test.go`.
 
@@ -187,7 +219,7 @@ Add test cases for new rules in `internal/detect/engine_test.go`.
 
 ```
 cmd/proctrace/        entry point and pipeline wiring
-internal/collector/   process sources (snapshot now, ETW next)
+internal/collector/   process sources: ETW (Windows) and snapshot polling
 internal/lineage/     parent resolution and PID-reuse checks
 internal/enrich/      hashing and PE OriginalFileName
 internal/detect/      rule engine, command-line normalisation, PowerShell decoding
@@ -195,9 +227,10 @@ internal/redact/      secret masking for command lines
 internal/harden/      refuses elevated runs from user-writable files
 internal/winapi/      loads Windows DLLs from System32 only
 internal/output/      stdout, JSONL file and HTTPS forwarder
+internal/state/       live process table and state.json
 internal/config/      configuration
 rules/                built-in detection rules (embedded in the binary)
-docs/                 architecture notes
+docs/                 architecture notes and output schema
 ```
 
 ## Roadmap
@@ -210,14 +243,17 @@ docs/                 architecture notes
 - [x] HTTPS/mTLS forwarder with crash-safe spool
 - [x] Evasion resistance: OriginalFileName, command-line normalisation, PowerShell decoding, rule exceptions
 - [x] Agent hardening: secret redaction, confined output paths, unsafe-install check, embedded rules, System32-only DLL loading
-- [ ] **ETW collector** (`Microsoft-Windows-Kernel-Process`) for real-time process starts without gaps
-- [ ] PPID-spoofing and command-line-spoofing detection (compare with ETW creation data)
+- [x] Data contract: versioned schema, `state.json` live process table, data folder restricted to admins and a viewers group
+- [x] ETW collector (`Microsoft-Windows-Kernel-Process`): real-time starts and exits, exit codes, real creator
+- [x] Parent-PID spoofing detection (PT-W016)
+- [ ] Command-line spoofing detection (needs a source that records the command line at creation, such as Sysmon or Security event 4688)
 - [ ] Detect image tampering: executable missing or changed since the process started
 - [ ] Authenticode signature checks (signed / unsigned / signer name), usable in `except`
 - [ ] Run as a Windows service (install / uninstall commands)
 - [ ] Sigma rule import (process_creation subset)
 - [ ] Per-host baselining: alert on first-seen parent→child pairs
 - [ ] Central-side enrichment: VirusTotal / MalwareBazaar hash lookups
+- [ ] Desktop GUI (Wails): live process tree, alerts, details, tray notifications
 
 ## Security
 

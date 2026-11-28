@@ -38,6 +38,8 @@ func main() {
 		alertsOnly  = flag.Bool("alerts", false, "only output processes that matched a rule")
 		dumpRules   = flag.Bool("dump-rules", false, "print the built-in rules (to start a custom rule file) and exit")
 		allowUnsafe = flag.Bool("allow-unsafe-paths", false, "run elevated even if non-admin users can modify the agent's files (testing only)")
+		collectorF  = flag.String("collector", "", "override the collector setting: auto, etw or snapshot")
+		debugCol    = flag.Duration("debug-collector", 0, "print process starts and exits seen by the collector for this long (e.g. 30s), then exit; no rules or files")
 		showVer     = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
@@ -77,6 +79,16 @@ func main() {
 	}
 	if *alertsOnly {
 		cfg.OnlyAlerts = true
+	}
+	if *collectorF != "" {
+		cfg.Collector = *collectorF
+		if err := cfg.Validate(); err != nil {
+			log.Fatalf("-collector: %v", err)
+		}
+	}
+	if *debugCol > 0 {
+		debugCollector(cfg.Collector, cfg.ScanInterval.Duration, *debugCol)
+		return
 	}
 
 	// Refuse to run with admin rights from files a normal user can change.
@@ -130,16 +142,15 @@ func main() {
 
 	enricher := enrich.New(cfg.Hash.Enabled, cfg.Hash.MaxFileMB<<20)
 	host := event.LocalHost()
-	tracker := state.NewTracker()
-	trackState := cfg.State.Enabled && !*once
+	tracker := state.NewTracker() // live processes: feeds state.json and end events
 
 	handle := func(p event.Process, initial bool) {
 		enricher.Enrich(&p)
 		// Detection sees the full command line; only the output is redacted.
 		dets, score := engine.Evaluate(p)
 		p.CommandLine = privacy(p.CommandLine, cfg.Privacy)
-		if trackState {
-			tracker.Observe(p, dets, score) // state.json lists every process
+		if !*once {
+			tracker.Observe(p, dets, score)
 		}
 		if cfg.OnlyAlerts && len(dets) == 0 {
 			return
@@ -152,21 +163,8 @@ func main() {
 		}
 	}
 
-	snap := collector.NewSnapshot(cfg.ScanInterval.Duration)
-	if trackState {
-		meta := state.Meta{Agent: event.NewAgent(version), Host: host, Collector: "snapshot", ScanInterval: cfg.ScanInterval.Duration}
-		var lastErr time.Time
-		snap.OnScan = func(all []event.Process) {
-			tracker.Prune(all)
-			if err := state.Write(cfg.StateFile(), tracker.Snapshot(meta)); err != nil && time.Since(lastErr) > time.Minute {
-				lastErr = time.Now()
-				log.Printf("state: %v (will retry after each scan)", err)
-			}
-		}
-	}
-
 	if *once {
-		procs, err := snap.Once()
+		procs, err := collector.NewSnapshot(cfg.ScanInterval.Duration).Once()
 		if err != nil {
 			log.Fatalf("scan: %v", err)
 		}
@@ -176,14 +174,94 @@ func main() {
 		return
 	}
 
-	log.Printf("%s starting: mode=%s data=%s state=%v rules=%d from %s (sha256 %s) interval=%s",
-		version, cfg.Mode, cfg.DataDir, trackState, engine.Len(), engine.Source, engine.SHA256[:16], cfg.ScanInterval)
+	var hooks collector.Hooks
+	var meta state.Meta // filled once the collector is chosen
+	hooks.OnExit = func(p event.Process) {
+		e, ok := tracker.Remove(p)
+		if !ok || len(e.Proctrace.Detections) == 0 {
+			return // end events are only written for flagged processes
+		}
+		end := e.Process
+		end.End, end.ExitCode = p.End, p.ExitCode
+		ev := event.NewEnd(end, e.Proctrace.Detections, e.RiskScore, host, version)
+		for _, s := range sinks {
+			if err := s.Write(ev); err != nil {
+				log.Printf("write: %v", err)
+			}
+		}
+	}
+	if cfg.State.Enabled {
+		var lastErr time.Time
+		hooks.OnScan = func(all []event.Process) {
+			tracker.Prune(all)
+			if err := state.Write(cfg.StateFile(), tracker.Snapshot(meta)); err != nil && time.Since(lastErr) > time.Minute {
+				lastErr = time.Now()
+				log.Printf("state: %v (will retry after each scan)", err)
+			}
+		}
+	}
+	col, kind, err := collector.New(cfg.Collector, cfg.ScanInterval.Duration, hooks)
+	if err != nil {
+		log.Fatalf("collector: %v", err)
+	}
+	meta = state.Meta{Agent: event.NewAgent(version), Host: host, Collector: kind, ScanInterval: cfg.ScanInterval.Duration}
+
+	log.Printf("%s starting: mode=%s collector=%s data=%s state=%v rules=%d from %s (sha256 %s) interval=%s",
+		version, cfg.Mode, kind, cfg.DataDir, cfg.State.Enabled, engine.Len(), engine.Source, engine.SHA256[:16], cfg.ScanInterval)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := snap.Run(ctx, handle); err != nil {
+	if err := col.Run(ctx, handle); err != nil {
 		log.Fatalf("collector: %v", err)
 	}
 	log.Printf("stopped")
+}
+
+// debugCollector prints what the collector reports (process starts and
+// exits) for d, without rules or output files. It is for checking that a
+// collector works on a given machine.
+func debugCollector(kind string, interval, d time.Duration) {
+	var starts, exits int
+	hooks := collector.Hooks{OnExit: func(p event.Process) {
+		exits++
+		code := "unknown"
+		if p.ExitCode != nil {
+			code = fmt.Sprint(*p.ExitCode)
+		}
+		lived := "unknown"
+		if !p.End.IsZero() && !p.Start.IsZero() {
+			lived = p.End.Sub(p.Start).Round(time.Millisecond).String()
+		}
+		fmt.Printf("EXIT  pid=%-6d name=%s exit_code=%s lived=%s\n", p.PID, p.Name, code, lived)
+	}}
+	col, name, err := collector.New(kind, interval, hooks)
+	if err != nil {
+		log.Fatalf("collector: %v", err)
+	}
+	log.Printf("debug: %s collector, showing new processes for %s (Ctrl+C to stop early)", name, d)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	err = col.Run(ctx, func(p event.Process, initial bool) {
+		if initial {
+			return
+		}
+		starts++
+		creator := ""
+		if p.CreatorPID != 0 && p.CreatorPID != p.PPID {
+			creator = fmt.Sprintf(" creator=%d(%s)", p.CreatorPID, p.CreatorName)
+		}
+		cmd := "(unavailable: exited before it could be read, or protected)"
+		if p.CommandLine != "" {
+			cmd = fmt.Sprintf("%q", redact.Truncate(redact.CommandLine(p.CommandLine), 200))
+		}
+		fmt.Printf("START pid=%-6d ppid=%-6d%s name=%s path=%s cmd=%s\n",
+			p.PID, p.PPID, creator, p.Name, p.Executable, cmd)
+	})
+	if err != nil {
+		log.Fatalf("collector: %v", err)
+	}
+	log.Printf("debug: %d starts and %d exits seen", starts, exits)
 }
 
 // executable returns the agent's own path (symlinks resolved) and folder.

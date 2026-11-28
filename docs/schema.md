@@ -47,8 +47,8 @@ Then sign out and back in (group membership is read at sign-in) and restart the 
   "event": {
     "kind": "alert",                // "alert" if any rule matched, else "event"
     "category": ["process"],
-    "type": ["start"],              // "start": started while the agent ran; "info": already running at agent start; "end": reserved (ETW)
-    "action": "process-started",    // or "process-observed"
+    "type": ["start"],              // "start": started while the agent ran; "info": already running at agent start; "end": exited
+    "action": "process-started",    // or "process-observed", "process-ended"
     "risk_score": 75                // 0-100
   },
   "process": {
@@ -61,9 +61,11 @@ Then sign out and back in (group membership is read at sign-in) and restart the 
     "pe": { "original_file_name": "PowerShell.EXE" },
     "parent": { "pid": 6120, "name": "WINWORD.EXE", "executable": "…", "start": "…" },
 
+    // End events only (ETW collector; absent when the snapshot collector noticed the exit):
+    "end": "…",                      // exit time
+    "exit_code": 0,                  // exit status
+
     // Reserved, not filled yet:
-    "end": "…",                      // exit time (ETW collector)
-    "exit_code": 0,                  // exit status (ETW collector)
     "code_signature": { "exists": true, "trusted": true, "subject_name": "Microsoft Windows", "status": "trusted" }  // Authenticode
   },
   "proctrace": {
@@ -73,10 +75,16 @@ Then sign out and back in (group membership is read at sign-in) and restart the 
       { "rule_id": "PT-W014", "title": "Renamed Windows system utility", "severity": "high",
         "score": 75, "attack": ["T1036.003"], "reason": "renamed copy of powershell.exe running as update.exe" }
     ],
-    "creator_pid": 6120              // reserved (ETW): the real creator; differs from parent.pid when the parent is spoofed
+    // ETW collector only: the process that really created this one. Differs
+    // from process.parent.pid when the parent was spoofed (rule PT-W016).
+    "creator_pid": 6120,
+    "creator_name": "WINWORD.EXE",
+    "creator_executable": "C:\\Program Files\\…\\WINWORD.EXE"
   }
 }
 ```
+
+An **end** event is written when a process that matched a rule exits. It repeats the detections and score from its start, and adds `process.end` and `process.exit_code` when the ETW collector knows them. Exits of unflagged processes only remove them from `state.json`.
 
 Optional fields are omitted rather than written empty. `process.parent` is present whenever the OS reports a parent PID; it has only `pid` when the parent couldn't be verified (see `parent_status`).
 
@@ -87,8 +95,8 @@ Optional fields are omitted rather than written empty. `process.parent` is prese
   "schema_version": 1,
   "generated_at": "2026-11-26T03:32:58Z",
   "agent": { … }, "host": { … },
-  "collector": "snapshot",          // "etw" once the ETW collector exists
-  "scan_interval": "2s",
+  "collector": "etw",               // or "snapshot"
+  "scan_interval": "2s",             // with ETW: how often this file is refreshed
   "summary": { "processes": 294, "alerting": 1, "max_score": 75 },
   "processes": [                    // sorted by PID
     {

@@ -64,3 +64,16 @@ func TestWriteIsAtomicAndValid(t *testing.T) {
 		t.Fatal("temporary file left behind")
 	}
 }
+
+func TestTrackerRemove(t *testing.T) {
+	tr := NewTracker()
+	p := event.Process{PID: 5, Name: "a.exe"}
+	tr.Observe(p, []event.Detection{{RuleID: "PT-W013"}}, 30)
+	e, ok := tr.Remove(p)
+	if !ok || e.RiskScore != 30 {
+		t.Fatalf("Remove = %+v, %v", e, ok)
+	}
+	if _, ok := tr.Remove(p); ok {
+		t.Fatal("removed twice")
+	}
+}
