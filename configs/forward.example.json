@@ -2,10 +2,12 @@
   "mode": "forward",
   "scan_interval": "2s",
   "data_dir": "data",
+  "viewers_group": "proctrace Viewers",
   "only_alerts": false,
   "stdout": false,
   "hash": { "enabled": true, "max_file_mb": 200 },
   "privacy": { "redact_command_lines": true, "drop_command_lines": false, "max_command_line": 4096 },
+  "state": { "enabled": true, "path": "state.json" },
   "forward": {
     "url": "https://collector.example.internal:8443/ingest",
     "ca_file": "certs/ca.pem",

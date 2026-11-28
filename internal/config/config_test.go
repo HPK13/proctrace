@@ -42,6 +42,11 @@ func TestOutputMustStayInDataDir(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("forward.spool_path %q accepted", name)
 		}
+		c = Default()
+		c.State.Path = name
+		if c.Validate() == nil {
+			t.Errorf("state.path %q accepted", name)
+		}
 	}
 }
 
@@ -62,5 +67,16 @@ func TestResolve(t *testing.T) {
 	}
 	if c.LocalFile() != filepath.FromSlash("/opt/proctrace/data/events.jsonl") {
 		t.Errorf("local file %s", c.LocalFile())
+	}
+	if c.StateFile() != filepath.FromSlash("/opt/proctrace/data/state.json") {
+		t.Errorf("state file %s", c.StateFile())
+	}
+}
+
+func TestStateDisabledSkipsPathCheck(t *testing.T) {
+	c := Default()
+	c.State = State{Enabled: false, Path: ""}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled state rejected: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/HPK13/proctrace/internal/collector"
 	"github.com/HPK13/proctrace/internal/config"
@@ -22,6 +23,7 @@ import (
 	"github.com/HPK13/proctrace/internal/harden"
 	"github.com/HPK13/proctrace/internal/output"
 	"github.com/HPK13/proctrace/internal/redact"
+	"github.com/HPK13/proctrace/internal/state"
 	"github.com/HPK13/proctrace/rules"
 )
 
@@ -89,6 +91,17 @@ func main() {
 		if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 			log.Fatalf("data_dir: %v", err)
 		}
+		// The data folder holds every command line seen on the machine, so
+		// when running elevated restrict it to admins (and the viewers group).
+		if harden.Elevated() {
+			note, err := harden.LockDown(cfg.DataDir, cfg.ViewersGroup)
+			if err != nil {
+				log.Fatalf("data_dir: cannot restrict permissions: %v", err)
+			}
+			if note != "" {
+				log.Printf("note: %s", note)
+			}
+		}
 		targets = append(targets, harden.Target{Path: cfg.DataDir, Dir: true, Role: "data folder"})
 	}
 	for _, f := range []string{cfg.Forward.CAFile, cfg.Forward.CertFile, cfg.Forward.KeyFile} {
@@ -117,15 +130,20 @@ func main() {
 
 	enricher := enrich.New(cfg.Hash.Enabled, cfg.Hash.MaxFileMB<<20)
 	host := event.LocalHost()
+	tracker := state.NewTracker()
+	trackState := cfg.State.Enabled && !*once
 
 	handle := func(p event.Process, initial bool) {
 		enricher.Enrich(&p)
 		// Detection sees the full command line; only the output is redacted.
 		dets, score := engine.Evaluate(p)
+		p.CommandLine = privacy(p.CommandLine, cfg.Privacy)
+		if trackState {
+			tracker.Observe(p, dets, score) // state.json lists every process
+		}
 		if cfg.OnlyAlerts && len(dets) == 0 {
 			return
 		}
-		p.CommandLine = privacy(p.CommandLine, cfg.Privacy)
 		ev := event.New(p, dets, score, initial, host, version)
 		for _, s := range sinks {
 			if err := s.Write(ev); err != nil {
@@ -135,6 +153,17 @@ func main() {
 	}
 
 	snap := collector.NewSnapshot(cfg.ScanInterval.Duration)
+	if trackState {
+		meta := state.Meta{Agent: event.NewAgent(version), Host: host, Collector: "snapshot", ScanInterval: cfg.ScanInterval.Duration}
+		var lastErr time.Time
+		snap.OnScan = func(all []event.Process) {
+			tracker.Prune(all)
+			if err := state.Write(cfg.StateFile(), tracker.Snapshot(meta)); err != nil && time.Since(lastErr) > time.Minute {
+				lastErr = time.Now()
+				log.Printf("state: %v (will retry after each scan)", err)
+			}
+		}
+	}
 
 	if *once {
 		procs, err := snap.Once()
@@ -147,8 +176,8 @@ func main() {
 		return
 	}
 
-	log.Printf("%s starting: mode=%s data=%s rules=%d from %s (sha256 %s) interval=%s",
-		version, cfg.Mode, cfg.DataDir, engine.Len(), engine.Source, engine.SHA256[:16], cfg.ScanInterval)
+	log.Printf("%s starting: mode=%s data=%s state=%v rules=%d from %s (sha256 %s) interval=%s",
+		version, cfg.Mode, cfg.DataDir, trackState, engine.Len(), engine.Source, engine.SHA256[:16], cfg.ScanInterval)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := snap.Run(ctx, handle); err != nil {

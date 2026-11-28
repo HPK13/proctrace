@@ -27,7 +27,13 @@ type Collector interface {
 // Snapshot polls the OS process table and emits processes it has not seen.
 type Snapshot struct {
 	Interval time.Duration
-	list     func() ([]event.Process, error)
+
+	// OnScan, if set, is called after each successful scan (and after emit
+	// has been called for that scan's new processes) with every process
+	// currently running. The state tracker uses it to drop exited processes.
+	OnScan func(all []event.Process)
+
+	list func() ([]event.Process, error)
 }
 
 // NewSnapshot returns a polling collector for the current platform.
@@ -85,6 +91,9 @@ func (s *Snapshot) Run(ctx context.Context, emit EmitFunc) error {
 				}
 				lineage.Link(&p, cur, prev)
 				emit(p, first)
+			}
+			if s.OnScan != nil {
+				s.OnScan(procs)
 			}
 			seen, prev, first = next, cur, false
 		}
