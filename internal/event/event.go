@@ -4,6 +4,10 @@
 // exists (process.*, event.*, host.*), so events can be ingested by Elastic,
 // Wazuh, OpenSearch or Sentinel without a custom parser. Anything that is
 // specific to proctrace lives under the "proctrace" key.
+//
+// The format is versioned (SchemaVersion, written as
+// proctrace.schema_version) and documented in docs/schema.md, which is the
+// contract for anything that reads proctrace output, including the GUI.
 package event
 
 import (
@@ -11,6 +15,11 @@ import (
 	"runtime"
 	"time"
 )
+
+// SchemaVersion is the version of the output format. Adding fields keeps
+// the version; removing, renaming or changing the meaning of a field
+// increments it. See docs/schema.md.
+const SchemaVersion = 1
 
 // Hash holds file hashes of a process image.
 type Hash struct {
@@ -22,6 +31,15 @@ type Hash struct {
 // survives renaming the file, so it exposes renamed system tools.
 type PE struct {
 	OriginalFileName string `json:"original_file_name,omitempty"`
+}
+
+// CodeSignature is ECS process.code_signature.*. Reserved: filled in once
+// Authenticode checks are implemented (see docs/schema.md).
+type CodeSignature struct {
+	Exists      bool   `json:"exists"`
+	Trusted     bool   `json:"trusted"`
+	SubjectName string `json:"subject_name,omitempty"`
+	Status      string `json:"status,omitempty"`
 }
 
 // Parent is the subset of process fields recorded for a parent process.
@@ -42,6 +60,11 @@ type Process struct {
 	Hash        *Hash     `json:"hash,omitempty"`
 	PE          *PE       `json:"pe,omitempty"`
 	Parent      *Parent   `json:"parent,omitempty"`
+
+	// Reserved for the ETW collector and signature checks; empty until then.
+	End           time.Time      `json:"end,omitzero"`             // exit time
+	ExitCode      *int           `json:"exit_code,omitempty"`      // exit status
+	CodeSignature *CodeSignature `json:"code_signature,omitempty"` // Authenticode result
 
 	// PPID is the parent PID as reported by the OS. It is not trusted on
 	// its own: lineage.Link validates it and fills Parent.
@@ -89,8 +112,14 @@ type Host struct {
 
 // Analysis carries proctrace-specific results.
 type Analysis struct {
-	ParentStatus string      `json:"parent_status"`
-	Detections   []Detection `json:"detections,omitempty"`
+	SchemaVersion int         `json:"schema_version"`
+	ParentStatus  string      `json:"parent_status"`
+	Detections    []Detection `json:"detections,omitempty"`
+
+	// CreatorPID is reserved for the ETW collector: the process that really
+	// created this one. It differs from process.parent.pid when the parent
+	// was spoofed (MITRE T1134.004).
+	CreatorPID int `json:"creator_pid,omitempty"`
 }
 
 // Event is one output record.
@@ -101,6 +130,11 @@ type Event struct {
 	Event     Meta      `json:"event"`
 	Process   Process   `json:"process"`
 	Proctrace Analysis  `json:"proctrace"`
+}
+
+// NewAgent returns the agent block for this build.
+func NewAgent(version string) Agent {
+	return Agent{Name: "proctrace", Type: "endpoint", Version: version}
 }
 
 // LocalHost returns the host block for the machine the agent runs on.
@@ -129,10 +163,10 @@ func New(p Process, dets []Detection, score int, initial bool, host Host, versio
 	}
 	return Event{
 		Timestamp: time.Now().UTC(),
-		Agent:     Agent{Name: "proctrace", Type: "endpoint", Version: version},
+		Agent:     NewAgent(version),
 		Host:      host,
 		Event:     meta,
 		Process:   p,
-		Proctrace: Analysis{ParentStatus: p.ParentStatus, Detections: dets},
+		Proctrace: Analysis{SchemaVersion: SchemaVersion, ParentStatus: p.ParentStatus, Detections: dets},
 	}
 }

@@ -52,3 +52,26 @@ func TestSnapshotEmitsOnlyNewProcesses(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotOnScanSeesEveryProcess(t *testing.T) {
+	scan := []event.Process{{PID: 1, Name: "init"}, {PID: 2, PPID: 1, Name: "child"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	var sizes []int
+	s := &Snapshot{
+		Interval: time.Millisecond,
+		OnScan: func(all []event.Process) {
+			sizes = append(sizes, len(all))
+			if len(sizes) == 2 {
+				cancel()
+			}
+		},
+		list: func() ([]event.Process, error) { return scan, nil },
+	}
+	if err := s.Run(ctx, func(event.Process, bool) {}); err != nil {
+		t.Fatal(err)
+	}
+	// Both scans report the full table, although only the first emits.
+	if len(sizes) < 2 || sizes[0] != 2 || sizes[1] != 2 {
+		t.Fatalf("OnScan sizes = %v, want [2 2]", sizes)
+	}
+}

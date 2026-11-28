@@ -49,6 +49,13 @@ type Privacy struct {
 	MaxCommandLine     int  `json:"max_command_line"`     // truncate to this many bytes; 0 = no limit
 }
 
+// State controls state.json, the live process table that viewers (the GUI)
+// read. See docs/schema.md.
+type State struct {
+	Enabled bool   `json:"enabled"`
+	Path    string `json:"path"` // file name inside data_dir
+}
+
 // Local controls the local JSONL sink.
 type Local struct {
 	Path      string `json:"path"` // file name inside data_dir
@@ -73,10 +80,12 @@ type Config struct {
 	ScanInterval Duration `json:"scan_interval"`
 	RulesPath    string   `json:"rules_path,omitempty"` // empty = rules built into the binary
 	DataDir      string   `json:"data_dir"`             // where all output files live
+	ViewersGroup string   `json:"viewers_group"`        // Windows group allowed to read data_dir; "" = admins only
 	OnlyAlerts   bool     `json:"only_alerts"`
 	Stdout       bool     `json:"stdout"`
 	Hash         Hash     `json:"hash"`
 	Privacy      Privacy  `json:"privacy"`
+	State        State    `json:"state"`
 	Local        Local    `json:"local"`
 	Forward      Forward  `json:"forward"`
 }
@@ -87,9 +96,11 @@ func Default() Config {
 		Mode:         ModeLocal,
 		ScanInterval: Duration{2 * time.Second},
 		DataDir:      "data",
+		ViewersGroup: "proctrace Viewers",
 		Stdout:       true,
 		Hash:         Hash{Enabled: true, MaxFileMB: 200},
 		Privacy:      Privacy{RedactCommandLines: true, MaxCommandLine: 4096},
+		State:        State{Enabled: true, Path: "state.json"},
 		Local:        Local{Path: "events.jsonl", MaxSizeMB: 100},
 		Forward: Forward{
 			SpoolPath:     "spool.jsonl",
@@ -133,6 +144,11 @@ func (c Config) Validate() error {
 	}
 	if c.Privacy.MaxCommandLine < 0 {
 		return fmt.Errorf("privacy.max_command_line must not be negative")
+	}
+	if c.State.Enabled {
+		if err := plainFileName("state.path", c.State.Path); err != nil {
+			return err
+		}
 	}
 	switch c.Mode {
 	case ModeLocal:
@@ -183,3 +199,6 @@ func (c Config) LocalFile() string { return filepath.Join(c.DataDir, c.Local.Pat
 
 // SpoolFile is the full path of the forwarder's spool.
 func (c Config) SpoolFile() string { return filepath.Join(c.DataDir, c.Forward.SpoolPath) }
+
+// StateFile is the full path of state.json.
+func (c Config) StateFile() string { return filepath.Join(c.DataDir, c.State.Path) }

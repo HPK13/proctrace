@@ -41,3 +41,20 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("world-writable folder: %v", p)
 	}
 }
+
+func TestLockDownUnix(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockDown(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %v, want 0700", fi.Mode().Perm())
+	}
+}
