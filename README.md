@@ -7,7 +7,7 @@ It runs in one of two modes from the same binary:
 - **Standalone:** writes events to a local JSONL file you can read, `jq`, or tail with Filebeat, Fluent Bit or the Wazuh agent.
 - **Forward:** spools events locally and ships them over HTTPS (optionally mutual TLS) to a central collector.
 
-> **Status: early development (v0.4).** On Windows with admin rights, proctrace receives every process start and exit from the kernel in real time (ETW). Elsewhere it polls the process table, which can miss processes that exit within the scan interval. See the [roadmap](#roadmap).
+> **Status: early development (v0.5).** On Windows with admin rights, proctrace receives every process start and exit from the kernel in real time (ETW), and can run permanently as a Windows service. Elsewhere it polls the process table, which can miss processes that exit within the scan interval. See the [roadmap](#roadmap).
 
 ## How it collects processes
 
@@ -95,6 +95,32 @@ The data folder holds every command line seen on the machine, so when running el
 net localgroup "proctrace Viewers" /add
 net localgroup "proctrace Viewers" $env:USERNAME /add
 ```
+
+## Run as a Windows service
+
+Once installed in Program Files (previous section), register proctrace as a service so it starts at boot and keeps running without a console. From an **admin** PowerShell:
+
+```powershell
+cd "C:\Program Files\proctrace"
+.\proctrace.exe install -config "C:\Program Files\proctrace\config.json"
+.\proctrace.exe start
+.\proctrace.exe status          # proctrace service: running
+```
+
+| Command | Does |
+|---|---|
+| `proctrace install [-config FILE]` | Registers the `proctrace` service: starts automatically at boot, runs as LocalSystem, restarts after 5 s, 30 s and 60 s if it fails |
+| `proctrace start` / `stop` | Starts or stops it, and waits until it has |
+| `proctrace status` | Shows `running`, `stopped`, or why the last run failed |
+| `proctrace uninstall` | Stops and removes the service; the program files and data folder stay |
+
+`install` refuses if the executable or config can be modified by non-admin users, since the service runs as SYSTEM. The service has no console: its own messages (start-up, errors) go to `proctrace-service.log` next to `proctrace.exe`, and events go to the data folder as usual. To change the config, edit it and run `proctrace stop` then `proctrace start`. To update proctrace itself, run `stop`, copy the new `proctrace.exe` over the old one, and run `start`.
+
+You can also manage it in **Services** (`services.msc`) or with `sc.exe query proctrace`.
+
+While the service runs, a normal console run refuses to start, so two agents never write to the same data folder. `-once` and `-debug-collector` still work, since they write no files. They use their own ETW session (`proctrace-console`), so they never interfere with the service's (`proctrace`).
+
+On Linux, run proctrace under systemd instead: see `contrib/systemd/proctrace.service`.
 
 ## Privacy
 
@@ -225,12 +251,14 @@ internal/enrich/      hashing and PE OriginalFileName
 internal/detect/      rule engine, command-line normalisation, PowerShell decoding
 internal/redact/      secret masking for command lines
 internal/harden/      refuses elevated runs from user-writable files
+internal/service/     Windows service: run under the Service Control Manager, install, start, stop
 internal/winapi/      loads Windows DLLs from System32 only
 internal/output/      stdout, JSONL file and HTTPS forwarder
 internal/state/       live process table and state.json
 internal/config/      configuration
 rules/                built-in detection rules (embedded in the binary)
 docs/                 architecture notes and output schema
+contrib/systemd/      systemd unit for Linux
 ```
 
 ## Roadmap
@@ -249,7 +277,7 @@ docs/                 architecture notes and output schema
 - [ ] Command-line spoofing detection (needs a source that records the command line at creation, such as Sysmon or Security event 4688)
 - [ ] Detect image tampering: executable missing or changed since the process started
 - [ ] Authenticode signature checks (signed / unsigned / signer name), usable in `except`
-- [ ] Run as a Windows service (install / uninstall commands)
+- [x] Run as a Windows service (`install`, `start`, `stop`, `status`, `uninstall`), with restart on failure
 - [ ] Sigma rule import (process_creation subset)
 - [ ] Per-host baselining: alert on first-seen parent→child pairs
 - [ ] Central-side enrichment: VirusTotal / MalwareBazaar hash lookups

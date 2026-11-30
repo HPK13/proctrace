@@ -1,0 +1,24 @@
+# systemd unit for running proctrace on Linux.
+#
+#   sudo install -d -m 0755 /opt/proctrace
+#   sudo install -m 0755 proctrace /opt/proctrace/
+#   sudo cp configs/local.example.json /opt/proctrace/config.json
+#   sudo cp contrib/systemd/proctrace.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now proctrace
+#
+# Events and state.json are written to /opt/proctrace/data/.
+
+[Unit]
+Description=proctrace process-monitoring agent
+After=network-online.target
+
+[Service]
+ExecStart=/opt/proctrace/proctrace -config /opt/proctrace/config.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
