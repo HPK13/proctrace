@@ -15,6 +15,12 @@ const (
 	KindSnapshot = "snapshot" // polling only
 )
 
+// ETWSessionName names the ETW trace session. The service uses "proctrace"
+// and console runs "proctrace-console", so the two never collide: on start,
+// a session with the same name is assumed to be left over from a crash and
+// is stopped.
+var ETWSessionName = "proctrace"
+
 // Hooks are optional callbacks a collector makes besides emit.
 type Hooks struct {
 	// OnScan is called periodically (after every scan, or every Interval

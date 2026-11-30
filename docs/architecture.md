@@ -57,6 +57,15 @@ Alongside the event log, the agent keeps a table of the processes currently runn
 - **Confined output:** output file settings must be bare file names inside `data_dir`, which resolves relative to the executable, never the current directory.
 - **DLL loading:** Windows DLLs are loaded by absolute System32 path (`internal/winapi`), so a DLL planted next to the exe is never loaded.
 
+## Running as a service
+
+`cmd/proctrace` has one agent function (`runAgent`) that returns errors instead of exiting, so it can run in a console (stopped by Ctrl+C) or under the Windows Service Control Manager (stopped by Windows). `internal/service` talks to the SCM directly through `advapi32.dll`:
+
+- **Running:** Windows starts `proctrace.exe service -config ...`. `StartServiceCtrlDispatcher` connects to the SCM, which calls `serviceMain` on its own thread. It reports `RUNNING`, runs the agent, and reports `STOPPED`, with a failure code if the agent returned an error. Stop and shutdown requests arrive on the control handler, which reports `STOP_PENDING` and cancels the agent's context.
+- **Managing:** `install` calls `CreateService` (automatic start, LocalSystem), sets a description, and sets recovery actions: restart after 5 s, 30 s and 60 s, also on non-crash failures. `start`, `stop`, `status` and `uninstall` use `StartService`, `ControlService`, `QueryServiceStatus` and `DeleteService`.
+
+A service has no console, so its log goes to `proctrace-service.log` next to the executable, rotated at 10 MB. The structures passed to the SCM are checked against `winsvc.h` sizes in tests.
+
 ## Design constraints
 
 - **Standard library only** (for now): small attack surface and supply chain, and a single static binary.

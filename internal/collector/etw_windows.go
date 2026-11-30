@@ -58,8 +58,6 @@ var (
 )
 
 const (
-	etwSessionName = "proctrace"
-
 	wnodeFlagTracedGUID            = 0x00020000
 	eventTraceRealTimeMode         = 0x00000100
 	eventTraceUseMsFlushTimer      = 0x00000010 // FlushTimer in milliseconds (Windows 8+)
@@ -142,7 +140,7 @@ var eventCallback = syscall.NewCallback(onEvent)
 // read from the new process before it exits: the sooner the event arrives,
 // the shorter-lived the processes whose command line can still be read.
 func newProperties(fastFlush bool) ([]uint64, *eventTraceProperties) {
-	size := int(unsafe.Sizeof(eventTraceProperties{})) + 2*(len(etwSessionName)+1) + 512
+	size := int(unsafe.Sizeof(eventTraceProperties{})) + 2*(len(ETWSessionName)+1) + 512
 	buf := make([]uint64, (size+7)/8)
 	p := (*eventTraceProperties)(unsafe.Pointer(&buf[0]))
 	p.Wnode.BufferSize = uint32(len(buf) * 8)
@@ -162,7 +160,7 @@ func controlTrace(session uint64, code uint32) (*eventTraceProperties, error) {
 	buf, p := newProperties(false)
 	var name *uint16
 	if session == 0 {
-		name, _ = syscall.UTF16PtrFromString(etwSessionName)
+		name, _ = syscall.UTF16PtrFromString(ETWSessionName)
 	}
 	r, _, _ := procControlTraceW.Call(uintptr(session), uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(p)), uintptr(code))
 	runtime.KeepAlive(buf)
@@ -181,7 +179,7 @@ func newETW(interval time.Duration, hooks Hooks) (Collector, error) {
 	if err := modTdh.Load(); err != nil {
 		return nil, err
 	}
-	name, _ := syscall.UTF16PtrFromString(etwSessionName)
+	name, _ := syscall.UTF16PtrFromString(ETWSessionName)
 
 	start := func(fastFlush bool) (uint64, syscall.Errno) {
 		buf, p := newProperties(fastFlush)
@@ -254,7 +252,7 @@ func (c *etwCollector) Run(ctx context.Context, emit EmitFunc) error {
 
 	// Start consuming before listing existing processes, so a process that
 	// starts during the listing is not missed (duplicates are dropped below).
-	logger, _ := syscall.UTF16PtrFromString(etwSessionName)
+	logger, _ := syscall.UTF16PtrFromString(ETWSessionName)
 	lf := eventTraceLogfile{
 		LoggerName:          logger,
 		ProcessTraceMode:    processTraceModeRealTime | processTraceModeEventRecord,
@@ -373,10 +371,15 @@ func (c *etwCollector) started(rec etwRecord, live lineage.Table) event.Process 
 		p.Executable = path
 		p.Name = filepath.Base(path)
 	}
-	etwStart := p.Start
+	etwStart, etwPath := p.Start, p.Executable
 	fillDetails(&p) // command line and exact path, if the process can be opened
 	if !etwStart.IsZero() {
 		p.Start = etwStart // keep the kernel's timestamp as the identity
+	}
+	if p.Executable == "" {
+		// The process was opened but is already exiting and can no longer
+		// report its path: keep the one from the kernel event.
+		p.Executable = etwPath
 	}
 	if p.Name == "" && p.Executable != "" {
 		p.Name = filepath.Base(p.Executable)
