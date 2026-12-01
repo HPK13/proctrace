@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Only this app's own files may load or run. Process names and command
+       lines come from untrusted programs, so nothing from the data is ever
+       treated as HTML or allowed to load content. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>proctrace</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>proctrace</div>
+    <div id="status" class="status status-loading" role="status">Connecting…</div>
+    <div class="counts" aria-label="Summary">
+      <span class="count"><b id="c-procs">–</b> processes</span>
+      <span class="count"><b id="c-flagged">–</b> flagged</span>
+      <span class="count"><b id="c-max">–</b> top score</span>
+    </div>
+    <button id="settings-btn" class="btn ghost" type="button" title="Settings">Settings</button>
+  </header>
+
+  <div id="banner" class="banner hidden" role="alert"></div>
+
+  <nav class="toolbar">
+    <div class="tabs" role="tablist">
+      <button class="tab active" type="button" role="tab" data-tab="processes" aria-selected="true">Processes</button>
+      <button class="tab" type="button" role="tab" data-tab="alerts" aria-selected="false">Alerts <span id="alert-count" class="pill"></span></button>
+    </div>
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search name, PID, path or command line" autocomplete="off" spellcheck="false">
+      <label class="check"><input id="flagged-only" type="checkbox"> <span id="flagged-label">Score ≥ 50 only</span></label>
+    </div>
+  </nav>
+
+  <main class="layout">
+    <section id="processes" class="pane" aria-label="Process tree">
+      <div class="tree-head">
+        <span>Process</span><span>PID</span><span>Score</span><span>Path</span>
+      </div>
+      <div id="tree" class="tree" role="tree"></div>
+      <p id="tree-empty" class="empty hidden"></p>
+    </section>
+
+    <section id="alerts" class="pane hidden" aria-label="Alerts">
+      <div class="alert-head">
+        <span>Time</span><span>Score</span><span>Process</span><span>PID</span><span>What</span>
+      </div>
+      <div id="alert-list" class="alert-list"></div>
+      <p id="alerts-empty" class="empty hidden"></p>
+    </section>
+
+    <aside id="details" class="details" aria-label="Details">
+      <p class="muted">Select a process or an alert to see its details.</p>
+    </aside>
+  </main>
+
+  <dialog id="settings" class="dialog">
+    <h2>Settings</h2>
+    <label class="field">
+      <span>Agent data folder</span>
+      <span class="row-inline">
+        <input id="set-datadir" type="text" spellcheck="false">
+        <button id="set-browse" class="btn" type="button">Browse…</button>
+      </span>
+      <small class="muted">Where the agent writes state.json and events.jsonl (its data_dir).</small>
+    </label>
+    <label class="field">
+      <span>Alert threshold</span>
+      <input id="set-minscore" type="number" min="0" max="100" step="1">
+      <small class="muted">Scores below this are shown as informational. 50 skips low-confidence hits such as installers in Temp.</small>
+    </label>
+    <label class="field">
+      <span>Refresh every (seconds)</span>
+      <input id="set-poll" type="number" min="1" max="60" step="1">
+    </label>
+    <p id="set-error" class="error hidden" role="alert"></p>
+    <div class="dialog-actions">
+      <button id="set-cancel" class="btn ghost" type="button">Cancel</button>
+      <button id="set-save" class="btn primary" type="button">Save</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="demo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

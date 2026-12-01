@@ -36,6 +36,30 @@ jobs:
       - name: smoke test
         run: go run ./cmd/proctrace -once -alerts -allow-unsafe-paths
 
+  ui:
+    # The GUI is its own Go module (ui/go.mod), so the root jobs never see it.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: ui/go.sum
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+      - name: frontend tests
+        run: node --test frontend/tests/app.test.js
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
   vulncheck:
     runs-on: ubuntu-latest
     steps:
