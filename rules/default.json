@@ -44,7 +44,7 @@
       "attack": ["T1036.005"],
       "match": {
         "name": ["svchost.exe", "lsass.exe", "services.exe", "csrss.exe", "smss.exe", "wininit.exe", "winlogon.exe", "spoolsv.exe", "taskhostw.exe", "lsm.exe"],
-        "path_prefix_not": ["c:\\windows\\system32\\", "c:\\windows\\syswow64\\"]
+        "dir_not": ["c:\\windows\\system32", "c:\\windows\\syswow64"]
       }
     },
     {
@@ -59,7 +59,7 @@
       },
       "except": {
         "name": ["taskhost.exe"],
-        "path_prefix": ["c:\\windows\\system32\\"]
+        "dir": ["c:\\windows\\system32"]
       }
     },
     {
@@ -183,6 +183,32 @@
       }
     },
     {
+      "id": "PT-W017",
+      "title": "Executable running from a user-writable Windows folder",
+      "description": "These folders sit inside C:\\Windows but ordinary users can write to them, so attackers use them to make a binary look like part of Windows and to get past rules that trust 'starts with C:\\Windows\\System32'. Windows itself never runs programs from them.",
+      "severity": "medium",
+      "score": 60,
+      "attack": ["T1036.005"],
+      "match": {
+        "path_contains": [
+          "\\windows\\tasks\\",
+          "\\windows\\tracing\\",
+          "\\windows\\registration\\crmlog\\",
+          "\\windows\\system32\\tasks\\",
+          "\\windows\\system32\\tasks_migrated\\",
+          "\\windows\\system32\\spool\\drivers\\color\\",
+          "\\windows\\system32\\spool\\printers\\",
+          "\\windows\\system32\\spool\\servers\\",
+          "\\windows\\system32\\fxstmp\\",
+          "\\windows\\system32\\com\\dmp\\",
+          "\\windows\\system32\\microsoft\\crypto\\rsa\\machinekeys\\",
+          "\\windows\\syswow64\\tasks\\",
+          "\\windows\\syswow64\\fxstmp\\",
+          "\\windows\\syswow64\\com\\dmp\\"
+        ]
+      }
+    },
+    {
       "id": "PT-W014",
       "title": "Renamed Windows system utility",
       "description": "The file's built-in OriginalFileName says it is a system tool, but it runs under a different name. Attackers rename tools like powershell.exe to slip past name-based detection.",
@@ -196,17 +222,25 @@
     {
       "id": "PT-W016",
       "title": "Parent process spoofed",
-      "description": "The process that really created this one is not the parent it claims. Malware sets a fake parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS) so a payload looks like it was started by explorer.exe or a service. Needs the ETW collector. Windows itself does this when elevating through UAC or starting error reporting, which runs in svchost.exe, so that case is excepted.",
+      "description": "The process that really created this one is not the parent it claims. Malware sets a fake parent (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS) so a payload looks like it was started by explorer.exe or a service. Needs the ETW collector. Windows itself does this in two known cases, which are excepted: svchost.exe in System32 (UAC elevation, packaged apps, error reporting), and a Defender definition update from Windows Update (AM_Delta_Patch_*.exe in SoftwareDistribution, which only admins can write, starting System32\\MpSigStub.exe on behalf of the update client).",
       "severity": "high",
       "score": 80,
       "attack": ["T1134.004"],
       "match": {
         "parent_spoofed": true
       },
-      "except": {
-        "creator_name": ["svchost.exe"],
-        "creator_path_prefix": ["c:\\windows\\system32\\"]
-      }
+      "except": [
+        {
+          "creator_name": ["svchost.exe"],
+          "creator_dir": ["c:\\windows\\system32"]
+        },
+        {
+          "name": ["mpsigstub.exe"],
+          "dir": ["c:\\windows\\system32"],
+          "creator_dir": ["c:\\windows\\softwaredistribution\\download\\install"],
+          "creator_path_prefix": ["c:\\windows\\softwaredistribution\\download\\install\\am_delta_patch_"]
+        }
+      ]
     },
     {
       "id": "PT-L001",

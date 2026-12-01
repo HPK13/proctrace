@@ -3,6 +3,7 @@
 /dist/
 *.exe
 /proctrace
+ui/build/bin/
 
 # Runtime output
 *.jsonl
@@ -20,3 +21,6 @@ certs/
 .vscode/
 .idea/
 .DS_Store
+
+# Wails generated bindings
+ui/frontend/wailsjs/

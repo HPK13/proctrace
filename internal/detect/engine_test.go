@@ -81,6 +81,36 @@ func TestDefaultRules(t *testing.T) {
 		{"UAC elevation by svchost is not spoofing", spoofed(proc("mmc.exe", sys+"mmc.exe", "mmc.exe", "explorer.exe"), 900, "svchost.exe", sys+"svchost.exe"), nil},
 		{"fake svchost outside System32 is still spoofing", spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 666, "svchost.exe", `C:\Users\Public\svchost.exe`), []string{"PT-W016"}},
 		{"creator equals parent", spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 1000, "explorer.exe", `C:\Windows\explorer.exe`), nil},
+		{"Defender update stub started by Windows Update (seen on Windows 11)",
+			spoofed(proc("MpSigStub.exe", sys+"MpSigStub.exe", `C:\WINDOWS\system32\MpSigStub.exe /stub 1.1.24010.2001 /payload 1.463.549.0 /MpWUStub /program C:\WINDOWS\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.463.542.0.exe WD /q`, "wuaucltcore.exe"),
+				10844, "AM_Delta_Patch_1.463.542.0.exe", `C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.463.542.0.exe`), nil},
+		{"Defender patch name in a user folder is still spoofing",
+			spoofed(proc("MpSigStub.exe", sys+"MpSigStub.exe", "", "wuaucltcore.exe"),
+				666, "AM_Delta_Patch_1.0.exe", `C:\Users\bob\Downloads\AM_Delta_Patch_1.0.exe`), []string{"PT-W016"}},
+		{"Defender patch spawning something other than MpSigStub is still spoofing",
+			spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "wuaucltcore.exe"),
+				10844, "AM_Delta_Patch_1.463.542.0.exe", `C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.463.542.0.exe`), []string{"PT-W016"}},
+		{"MpSigStub copy outside System32 is still spoofing",
+			spoofed(proc("MpSigStub.exe", `C:\Users\Public\MpSigStub.exe`, "", "wuaucltcore.exe"),
+				10844, "AM_Delta_Patch_1.463.542.0.exe", `C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.463.542.0.exe`), []string{"PT-W016", "PT-W013"}},
+		// Folders inside System32 that ordinary users can write to must not
+		// count as "in System32" (seen as AppLocker bypass paths).
+		{"fake svchost in spool color folder",
+			proc("svchost.exe", sys+`spool\drivers\color\svchost.exe`, "", "services.exe"), []string{"PT-W004", "PT-W017"}},
+		{"fake svchost in color folder as creator is still spoofing",
+			spoofed(proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), 666, "svchost.exe", sys+`spool\drivers\color\svchost.exe`), []string{"PT-W016"}},
+		{"taskhost in System32 Tasks is a lookalike",
+			proc("taskhost.exe", sys+`Tasks\taskhost.exe`, "", "explorer.exe"), []string{"PT-W005", "PT-W017"}},
+		{"MpSigStub copy in color folder is still spoofing",
+			spoofed(proc("MpSigStub.exe", sys+`spool\drivers\color\MpSigStub.exe`, "", "wuaucltcore.exe"),
+				10844, "AM_Delta_Patch_1.463.542.0.exe", `C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.463.542.0.exe`), []string{"PT-W016", "PT-W017"}},
+		{"Defender patch in a subfolder of Install is still spoofing",
+			spoofed(proc("MpSigStub.exe", sys+"MpSigStub.exe", "", "wuaucltcore.exe"),
+				666, "AM_Delta_Patch_1.0.exe", `C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_x\AM_Delta_Patch_1.0.exe`), []string{"PT-W016"}},
+		{"two-edit lookalike in Windows Tasks", proc("scvhst.exe", `C:\Windows\Tasks\scvhst.exe`, "", "explorer.exe"), []string{"PT-W015", "PT-W017"}},
+		{"two-edit lookalike in System32 Tasks", proc("scvhst.exe", sys+`Tasks\scvhst.exe`, "", "explorer.exe"), []string{"PT-W017"}},
+		{"real System32 binaries are not in a writable folder", proc("spoolsv.exe", sys+"spoolsv.exe", "", "services.exe"), nil},
+		{"real svchost in SysWOW64", proc("svchost.exe", `C:\Windows\SysWOW64\svchost.exe`, "", "services.exe"), nil},
 		{"no creator known (snapshot collector)", proc("cmd.exe", sys+"cmd.exe", "cmd.exe", "explorer.exe"), nil},
 		{"real explorer is not a lookalike", proc("explorer.exe", `C:\Windows\explorer.exe`, "", "userinit.exe"), nil},
 
@@ -187,7 +217,7 @@ func TestNormalizeCommandLine(t *testing.T) {
 func TestExceptSuppresses(t *testing.T) {
 	e, err := New([]Rule{{ID: "x", Score: 10,
 		Match:  Match{PathContains: []string{`\temp\`}},
-		Except: &Match{PathPrefix: []string{`c:\temp\trusted\`}},
+		Except: Excepts{{PathPrefix: []string{`c:\temp\trusted\`}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -225,5 +255,57 @@ func TestDuplicateIDRejected(t *testing.T) {
 	_, err := New([]Rule{{ID: "a", Match: Match{Name: []string{"x"}}}, {ID: "a", Match: Match{Name: []string{"y"}}}})
 	if err == nil {
 		t.Fatal("expected duplicate id error")
+	}
+}
+
+func TestExceptList(t *testing.T) {
+	data := []byte(`{"rules":[{"id":"x","score":10,"match":{"path_contains":["\\temp\\"]},
+		"except":[{"path_prefix":["c:\\temp\\a\\"]},{"name":["b.exe"]}]}]}`)
+	e, err := Load(data, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []event.Process{
+		proc("x.exe", `C:\Temp\a\x.exe`, "", ""),
+		proc("b.exe", `C:\Temp\other\b.exe`, "", ""),
+	} {
+		if d, _ := e.Evaluate(p); d != nil {
+			t.Errorf("%s: not excepted: %v", p.Executable, d)
+		}
+	}
+	if d, _ := e.Evaluate(proc("c.exe", `C:\Temp\other\c.exe`, "", "")); len(d) != 1 {
+		t.Errorf("rule did not fire outside both exceptions: %v", d)
+	}
+}
+
+func TestEmptyBlocksRejected(t *testing.T) {
+	for name, data := range map[string]string{
+		"empty except":      `{"rules":[{"id":"x","match":{"name":["a.exe"]},"except":{}}]}`,
+		"empty except item": `{"rules":[{"id":"x","match":{"name":["a.exe"]},"except":[{"name":["b.exe"]},{}]}]}`,
+		"empty list":        `{"rules":[{"id":"x","match":{"name":["a.exe"]},"except":{"name":[]}}]}`,
+		"empty match":       `{"rules":[{"id":"x","match":{}}]}`,
+	} {
+		if _, err := Load([]byte(data), "test"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestDirConditions(t *testing.T) {
+	e, err := New([]Rule{{ID: "x", Score: 10, Match: Match{Name: []string{"a.exe"}, Dir: []string{`C:\Windows\System32\`}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		`C:\Windows\System32\a.exe`:                     true,
+		`\\?\C:\WINDOWS\system32\a.exe`:                 true,
+		`C:\Windows\System32\spool\drivers\color\a.exe`: false,
+		`C:\Windows\System32x\a.exe`:                    false,
+		`a.exe`:                                         false,
+		``:                                              false,
+	} {
+		if d, _ := e.Evaluate(proc("a.exe", path, "", "")); (len(d) == 1) != want {
+			t.Errorf("%q: fired=%v, want %v", path, len(d) == 1, want)
+		}
 	}
 }

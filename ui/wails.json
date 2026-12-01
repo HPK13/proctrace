@@ -1,0 +1,17 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "proctrace-ui",
+  "outputfilename": "proctrace-ui",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "Hasala Kalubowila"
+  },
+  "info": {
+    "companyName": "proctrace",
+    "productName": "proctrace",
+    "productVersion": "0.6.0",
+    "comments": "Desktop viewer for the proctrace process-monitoring agent"
+  }
+}

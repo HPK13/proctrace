@@ -13,10 +13,13 @@
 //     -EncodedCommand.
 //
 // A rule may carry an "except" block with the same conditions; when the
-// except block matches, the rule does not fire.
+// except block matches, the rule does not fire. "except" may also be a list
+// of blocks, for unrelated benign cases: the rule is skipped when any one of
+// them matches.
 package detect
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,14 +36,20 @@ import (
 
 // Match holds a set of conditions. Empty fields are ignored.
 type Match struct {
-	Name             []string `json:"name,omitempty"`
-	NameNot          []string `json:"name_not,omitempty"`
-	RenamedFrom      []string `json:"renamed_from,omitempty"`
-	ParentName       []string `json:"parent_name,omitempty"`
-	ParentNameNot    []string `json:"parent_name_not,omitempty"`
-	PathPrefix       []string `json:"path_prefix,omitempty"`
-	PathPrefixNot    []string `json:"path_prefix_not,omitempty"`
-	PathContains     []string `json:"path_contains,omitempty"`
+	Name          []string `json:"name,omitempty"`
+	NameNot       []string `json:"name_not,omitempty"`
+	RenamedFrom   []string `json:"renamed_from,omitempty"`
+	ParentName    []string `json:"parent_name,omitempty"`
+	ParentNameNot []string `json:"parent_name_not,omitempty"`
+	PathPrefix    []string `json:"path_prefix,omitempty"`
+	PathPrefixNot []string `json:"path_prefix_not,omitempty"`
+	PathContains  []string `json:"path_contains,omitempty"`
+	// Dir and DirNot compare the folder the executable is in, exactly.
+	// Prefer them to path_prefix for "lives in System32": a prefix also
+	// matches subfolders such as System32\spool\drivers\color, which
+	// ordinary users can write to.
+	Dir              []string `json:"dir,omitempty"`
+	DirNot           []string `json:"dir_not,omitempty"`
 	CommandLineRegex []string `json:"command_line_regex,omitempty"`
 	NameLookalike    []string `json:"name_lookalike,omitempty"`
 	LookalikeEdits   int      `json:"name_lookalike_edits,omitempty"` // exact edits for name_lookalike: 1 (default) or 2
@@ -52,6 +61,7 @@ type Match struct {
 	ParentSpoofed     bool     `json:"parent_spoofed,omitempty"`      // creator differs from the claimed parent
 	CreatorName       []string `json:"creator_name,omitempty"`        // creator's name is in the list
 	CreatorPathPrefix []string `json:"creator_path_prefix,omitempty"` // creator's path starts with a value
+	CreatorDir        []string `json:"creator_dir,omitempty"`         // creator's folder is exactly a value
 }
 
 // Rule is one detection.
@@ -64,7 +74,34 @@ type Rule struct {
 	Attack      []string `json:"attack,omitempty"`
 	Disabled    bool     `json:"disabled,omitempty"`
 	Match       Match    `json:"match"`
-	Except      *Match   `json:"except,omitempty"`
+	Except      Excepts  `json:"except,omitempty"`
+}
+
+// Excepts holds a rule's exceptions. In JSON it is a single block or a list
+// of blocks; the rule is skipped when any block matches.
+type Excepts []Match
+
+// UnmarshalJSON accepts both {...} and [{...}, ...].
+func (x *Excepts) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if bytes.Equal(data, []byte("null")) {
+		*x = nil
+		return nil
+	}
+	if len(data) > 0 && data[0] == '{' {
+		var m Match
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
+		}
+		*x = Excepts{m}
+		return nil
+	}
+	var list []Match
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*x = list
+	return nil
 }
 
 // RuleFile is the on-disk format.
@@ -80,7 +117,7 @@ type compiledMatch struct {
 type compiled struct {
 	Rule
 	match  compiledMatch
-	except *compiledMatch
+	except []compiledMatch
 }
 
 // Engine evaluates compiled rules.
@@ -118,6 +155,7 @@ func Load(data []byte, source string) (*Engine, error) {
 }
 
 func compileMatch(m Match, id string) (compiledMatch, error) {
+	m.Dir, m.DirNot, m.CreatorDir = normDirs(m.Dir), normDirs(m.DirNot), normDirs(m.CreatorDir)
 	c := compiledMatch{Match: m}
 	if m.LookalikeEdits < 0 || m.LookalikeEdits > 2 {
 		return c, fmt.Errorf("rule %s: name_lookalike_edits must be 1 or 2", id)
@@ -152,12 +190,20 @@ func New(rules []Rule) (*Engine, error) {
 		if c.match, err = compileMatch(r.Match, r.ID); err != nil {
 			return nil, err
 		}
-		if r.Except != nil {
-			ex, err := compileMatch(*r.Except, r.ID)
+		if isEmpty(r.Match) {
+			return nil, fmt.Errorf("rule %s: match has no conditions", r.ID)
+		}
+		for _, m := range r.Except {
+			// An empty block never matches (see eval), so it is almost
+			// certainly a typo, such as a misspelt condition name.
+			if isEmpty(m) {
+				return nil, fmt.Errorf("rule %s: except block has no conditions", r.ID)
+			}
+			ex, err := compileMatch(m, r.ID)
 			if err != nil {
 				return nil, err
 			}
-			c.except = &ex
+			c.except = append(c.except, ex)
 		}
 		e.rules = append(e.rules, c)
 	}
@@ -179,6 +225,8 @@ type subject struct {
 	decoded     string // normalised -EncodedCommand payload, or ""
 	creator     string // lower-case creator name, or ""
 	creatorPath string // lower-case creator path, or ""
+	dir         string // lower-case folder of path, or ""
+	creatorDir  string // lower-case folder of creatorPath, or ""
 }
 
 func newSubject(p event.Process) subject {
@@ -191,6 +239,7 @@ func newSubject(p event.Process) subject {
 		creator:     strings.ToLower(p.CreatorName),
 		creatorPath: normPath(p.CreatorExecutable),
 	}
+	s.dir, s.creatorDir = dirOf(s.path), dirOf(s.creatorPath)
 	if p.PE != nil {
 		s.original = normOriginal(p.PE.OriginalFileName)
 	}
@@ -214,10 +263,8 @@ func (e *Engine) Evaluate(p event.Process) ([]event.Detection, int) {
 		if !ok {
 			continue
 		}
-		if r.except != nil {
-			if _, skip := r.except.eval(s); skip {
-				continue
-			}
+		if r.excepted(s) {
+			continue
 		}
 		dets = append(dets, event.Detection{
 			RuleID: r.ID, Title: r.Title, Severity: r.Severity,
@@ -230,6 +277,24 @@ func (e *Engine) Evaluate(p event.Process) ([]event.Detection, int) {
 	sort.SliceStable(dets, func(i, j int) bool { return dets[i].Score > dets[j].Score })
 	score := min(dets[0].Score+5*(len(dets)-1), 100)
 	return dets, score
+}
+
+// excepted reports whether any except block matches.
+func (r compiled) excepted(s subject) bool {
+	for _, ex := range r.except {
+		if _, ok := ex.eval(s); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isEmpty reports whether a block sets no condition. Every Match field is
+// omitempty, so an empty block marshals to {}; an empty list ("name": [])
+// counts as unset too.
+func isEmpty(m Match) bool {
+	b, err := json.Marshal(m)
+	return err == nil && string(b) == "{}"
 }
 
 // eval reports whether every set condition holds, and why.
@@ -275,6 +340,18 @@ func (m compiledMatch) eval(s subject) (string, bool) {
 	}
 	if len(m.PathPrefixNot) > 0 {
 		if s.path == "" || hasAnyPrefix(s.path, m.PathPrefixNot) {
+			return "", false
+		}
+		why = append(why, "running from "+s.p.Executable)
+	}
+	if len(m.Dir) > 0 {
+		if s.dir == "" || !inFold(s.dir, m.Dir) {
+			return "", false
+		}
+		why = append(why, "running from "+s.p.Executable)
+	}
+	if len(m.DirNot) > 0 {
+		if s.dir == "" || inFold(s.dir, m.DirNot) {
 			return "", false
 		}
 		why = append(why, "running from "+s.p.Executable)
@@ -361,6 +438,12 @@ func (m compiledMatch) eval(s subject) (string, bool) {
 		}
 		why = append(why, "creator running from "+s.p.CreatorExecutable)
 	}
+	if len(m.CreatorDir) > 0 {
+		if s.creatorDir == "" || !inFold(s.creatorDir, m.CreatorDir) {
+			return "", false
+		}
+		why = append(why, "creator running from "+s.p.CreatorExecutable)
+	}
 	if len(why) == 0 { // a block with no conditions never matches
 		return "", false
 	}
@@ -370,6 +453,28 @@ func (m compiledMatch) eval(s subject) (string, bool) {
 func normPath(p string) string {
 	p = strings.TrimPrefix(p, `\\?\`)
 	return strings.ToLower(p)
+}
+
+// dirOf returns the folder part of a normalised path ("" if there is none).
+func dirOf(p string) string {
+	i := strings.LastIndexAny(p, `\/`)
+	if i <= 0 {
+		return ""
+	}
+	return p[:i]
+}
+
+// normDirs lower-cases folder values and drops trailing separators, so
+// "C:\Windows\System32\" and "c:\windows\system32" mean the same.
+func normDirs(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, d := range list {
+		out = append(out, strings.TrimRight(strings.ToLower(strings.TrimSpace(d)), `\/`))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // normOriginal lower-cases an OriginalFileName and strips the ".mui" that

@@ -7,7 +7,7 @@ It runs in one of two modes from the same binary:
 - **Standalone:** writes events to a local JSONL file you can read, `jq`, or tail with Filebeat, Fluent Bit or the Wazuh agent.
 - **Forward:** spools events locally and ships them over HTTPS (optionally mutual TLS) to a central collector.
 
-> **Status: early development (v0.5).** On Windows with admin rights, proctrace receives every process start and exit from the kernel in real time (ETW), and can run permanently as a Windows service. Elsewhere it polls the process table, which can miss processes that exit within the scan interval. See the [roadmap](#roadmap).
+> **Status: early development (v0.6).** On Windows with admin rights, proctrace receives every process start and exit from the kernel in real time (ETW), can run permanently as a Windows service, and has a desktop viewer. Elsewhere it polls the process table, which can miss processes that exit within the scan interval. See the [roadmap](#roadmap).
 
 ## How it collects processes
 
@@ -43,7 +43,8 @@ For every process it records the PID, name, image path, command line, start time
 | PT-W012 / L001 | Web server spawning a shell (web shell) | T1505.003 |
 | PT-W013 / L002 | Binaries running from temp or other user-writable folders (low confidence; Defender excepted) | T1204 |
 | PT-W014 | Renamed system utility (OriginalFileName ≠ running name) | T1036.003 |
-| PT-W016 | Parent process spoofed: the real creator differs from the claimed parent (ETW only; UAC elevation excepted) | T1134.004 |
+| PT-W016 | Parent process spoofed: the real creator differs from the claimed parent (ETW only; UAC elevation and Defender updates excepted) | T1134.004 |
+| PT-W017 | Binaries running from folders inside `C:\Windows` that normal users can write to, such as `System32\spool\drivers\color` | T1036.005 |
 
 Each matching rule adds a detection. The event's `risk_score` (0–100) is the top rule score plus 5 for each extra detection.
 
@@ -121,6 +122,14 @@ You can also manage it in **Services** (`services.msc`) or with `sc.exe query pr
 While the service runs, a normal console run refuses to start, so two agents never write to the same data folder. `-once` and `-debug-collector` still work, since they write no files. They use their own ETW session (`proctrace-console`), so they never interfere with the service's (`proctrace`).
 
 On Linux, run proctrace under systemd instead: see `contrib/systemd/proctrace.service`.
+
+## Desktop GUI
+
+`proctrace-ui` is a Windows desktop viewer for a running agent: a live process tree built from verified parents, an alerts list, and per-process details with the reason and ATT&CK technique for every detection.
+
+![proctrace-ui](docs/gui.png)
+
+It is read-only. It runs as a normal user, reads `state.json` and `events.jsonl` from the data folder (which is why your account needs to be in the `proctrace Viewers` group), and never talks to the agent or changes anything. It lives in its own Go module under `ui/`, so the agent itself stays free of third-party dependencies. See [ui/README.md](ui/README.md) to build and run it.
 
 ## Privacy
 
@@ -205,7 +214,7 @@ proctrace -dump-rules > my-rules.json
 proctrace -rules my-rules.json -once -alerts
 ```
 
-A rule matches when **all** of its `match` conditions hold. Within a list, **any** entry is enough. Comparisons are case-insensitive. If the optional `except` block (same conditions) also matches, the rule doesn't fire.
+A rule matches when **all** of its `match` conditions hold. Within a list, **any** entry is enough. Comparisons are case-insensitive. If the optional `except` block (same conditions) also matches, the rule doesn't fire. For unrelated benign cases, `except` can be a list of blocks; the rule is skipped when any one of them matches (see PT-W016 in `rules/default.json`). A `match` or `except` block with no conditions is rejected: it can never match, so it is almost always a typo.
 
 ```json
 {
@@ -231,13 +240,14 @@ A rule matches when **all** of its `match` conditions hold. Within a list, **any
 | `renamed_from` | OriginalFileName is in the list but the process runs under another name |
 | `parent_name` / `parent_name_not` | Verified parent is / isn't in the list |
 | `path_prefix` / `path_prefix_not` / `path_contains` | Executable path starts with / doesn't start with / contains a value |
+| `dir` / `dir_not` | The folder the executable is in is exactly / is not a value. Use these instead of `path_prefix` for "runs from System32": a prefix also matches subfolders that normal users can write to, such as `System32\spool\drivers\color` |
 | `command_line_regex` | Regex matches the normalised command line or decoded PowerShell payload |
 | `name_lookalike` | Name is exactly one edit (changed, added, removed or swapped character) away from a listed name |
 | `name_lookalike_edits` | Use 2 instead of 1 for `name_lookalike`; pair it with `path_prefix_not` for the Windows folders |
 | `name_non_ascii` | Name contains non-ASCII characters |
 | `parent_status` | Lineage result is in the list (`verified`, `pid_reused`, …) |
 | `parent_spoofed` | The real creator (from ETW) differs from the claimed parent |
-| `creator_name` / `creator_path_prefix` | The real creator's name is in the list / its path starts with a value; mainly for `except` |
+| `creator_name` / `creator_path_prefix` / `creator_dir` | The real creator's name is in the list / its path starts with a value / its folder is exactly a value; mainly for `except` |
 
 Add test cases for new rules in `internal/detect/engine_test.go`.
 
@@ -257,6 +267,7 @@ internal/output/      stdout, JSONL file and HTTPS forwarder
 internal/state/       live process table and state.json
 internal/config/      configuration
 rules/                built-in detection rules (embedded in the binary)
+ui/                   desktop GUI (Wails, separate Go module)
 docs/                 architecture notes and output schema
 contrib/systemd/      systemd unit for Linux
 ```
@@ -281,7 +292,8 @@ contrib/systemd/      systemd unit for Linux
 - [ ] Sigma rule import (process_creation subset)
 - [ ] Per-host baselining: alert on first-seen parent→child pairs
 - [ ] Central-side enrichment: VirusTotal / MalwareBazaar hash lookups
-- [ ] Desktop GUI (Wails): live process tree, alerts, details, tray notifications
+- [x] Desktop GUI (Wails): live process tree, alerts, details
+- [ ] GUI: tray icon, alert notifications, rules view
 
 ## Security
 
