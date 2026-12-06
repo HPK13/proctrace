@@ -45,6 +45,15 @@ For every process it records the PID, name, image path, command line, start time
 | PT-W014 | Renamed system utility (OriginalFileName ≠ running name) | T1036.003 |
 | PT-W016 | Parent process spoofed: the real creator differs from the claimed parent (ETW only; UAC elevation and Defender updates excepted) | T1134.004 |
 | PT-W017 | Binaries running from folders inside `C:\Windows` that normal users can write to, such as `System32\spool\drivers\color` | T1036.005 |
+| PT-W018 | Scheduled task created or its action changed (`schtasks`, PowerShell `Register-ScheduledTask`, the Schedule.Service COM object) | T1053.005 |
+| PT-W019 | Run / RunOnce key autostart added (`reg add`, PowerShell `Set-ItemProperty`) | T1547.001 |
+| PT-W020 | Winlogon Shell/Userinit, Image File Execution Options Debugger and SilentProcessExit hijacks | T1547.004, T1546.012 |
+| PT-W021 | Service created, or its binary path, failure command or ServiceDll changed | T1543.003 |
+| PT-W022 | WMI event subscription (event filter or CommandLine/ActiveScript consumer) | T1546.003 |
+| PT-W023 / W024 / W025 | File written into a Startup folder; program or script running from one | T1547.001 |
+| PT-W026 | Any of the above whose target is a script host, shell, temp or public-folder program, network share or URL | T1053.005, T1547.001, T1543.003 |
+
+The persistence rules (W018–W026) see entries created with command-line tools, the way most attack scripts and many attackers do it. An entry created directly through the Windows API is only seen when it runs (W024, W025 and the other rules still check the program it starts). A full inventory of startup entries is planned.
 
 Each matching rule adds a detection. The event's `risk_score` (0–100) is the top rule score plus 5 for each extra detection.
 

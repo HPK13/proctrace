@@ -243,6 +243,150 @@
       ]
     },
     {
+      "id": "PT-W018",
+      "title": "Scheduled task created or changed from the command line",
+      "description": "Low-to-medium signal on its own: installers and admins also create tasks. PT-W026 adds weight when the task runs a script host, a temp-folder program or a URL.",
+      "severity": "medium",
+      "score": 45,
+      "attack": ["T1053.005"],
+      "match": {
+        "name": ["schtasks.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "^(\\S*\\\\)?schtasks(\\.exe)?\\s.*[-/]create\\b",
+          "^(\\S*\\\\)?schtasks(\\.exe)?\\s.*[-/]change\\b.*[-/]tr\\b",
+          "\\b(register|set)-scheduledtask\\b",
+          "new-object\\s+-com(object)?\\s+schedule\\.service\\b"
+        ]
+      }
+    },
+    {
+      "id": "PT-W019",
+      "title": "Run key autostart added from the command line",
+      "description": "A value under ...\\CurrentVersion\\Run (or RunOnce, policies Run) starts a program at every logon.",
+      "severity": "medium",
+      "score": 45,
+      "attack": ["T1547.001"],
+      "match": {
+        "name": ["reg.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "^(\\S*\\\\)?reg(\\.exe)?\\sadd\\s.*\\\\(currentversion\\\\(run|runonce|runonceex|runservices|runservicesonce)|currentversion\\\\policies\\\\explorer\\\\run)\\b",
+          "\\b(set|new)-itemproperty\\b.*\\\\(currentversion\\\\(run|runonce|runonceex|runservices|runservicesonce)|currentversion\\\\policies\\\\explorer\\\\run)\\b"
+        ]
+      }
+    },
+    {
+      "id": "PT-W020",
+      "title": "Logon or debugger hijack set in the registry",
+      "description": "Winlogon Shell/Userinit, Image File Execution Options Debugger/GlobalFlag and SilentProcessExit MonitorProcess make Windows run another program at logon or when a chosen program starts or exits. Legitimate use is rare.",
+      "severity": "high",
+      "score": 75,
+      "attack": ["T1547.004", "T1546.012"],
+      "match": {
+        "name": ["reg.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "^(\\S*\\\\)?reg(\\.exe)?\\sadd\\s.*\\\\windows nt\\\\currentversion\\\\(winlogon\\\\?.*\\s[-/]v\\s+(shell|userinit|taskman|appsetup)\\b|image file execution options\\\\.*\\s[-/]v\\s+(debugger|globalflag)\\b|silentprocessexit\\\\.*\\s[-/]v\\s+(monitorprocess|reportingmode)\\b)",
+          "\\b(set|new)-itemproperty\\b.*\\\\windows nt\\\\currentversion\\\\(winlogon\\b.*-name\\s+(shell|userinit|taskman)\\b|image file execution options\\\\.*-name\\s+(debugger|globalflag)\\b|silentprocessexit\\\\.*-name\\s+monitorprocess\\b)"
+        ]
+      }
+    },
+    {
+      "id": "PT-W021",
+      "title": "Service created or its program changed",
+      "description": "Medium signal: installers create services too. Changing an existing service's binary path, failure command or ServiceDll is less common.",
+      "severity": "medium",
+      "score": 45,
+      "attack": ["T1543.003"],
+      "match": {
+        "name": ["sc.exe", "reg.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?create\\s",
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?config\\s.*\\bbinpath=",
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?failure\\s.*\\bcommand=",
+          "\\bnew-service\\b",
+          "^(\\S*\\\\)?reg(\\.exe)?\\sadd\\s.*\\\\currentcontrolset\\\\services\\\\.*\\s[-/]v\\s+(imagepath|servicedll|failurecommand)\\b"
+        ]
+      }
+    },
+    {
+      "id": "PT-W022",
+      "title": "WMI event subscription created",
+      "description": "A permanent WMI subscription (event filter bound to a CommandLine or ActiveScript consumer) runs code when an event fires and survives reboots. Rare outside management software.",
+      "severity": "high",
+      "score": 75,
+      "attack": ["T1546.003"],
+      "match": {
+        "name": ["wmic.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": ["__eventfilter|__filtertoconsumerbinding|commandlineeventconsumer|activescripteventconsumer"]
+      }
+    },
+    {
+      "id": "PT-W023",
+      "title": "File written into a Startup folder",
+      "description": "Anything in a Startup folder runs at logon. Installers normally add shortcuts through the Windows API, not with copy commands.",
+      "severity": "medium",
+      "score": 50,
+      "attack": ["T1547.001"],
+      "match": {
+        "name": ["cmd.exe", "xcopy.exe", "robocopy.exe", "certutil.exe", "bitsadmin.exe", "curl.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "(\\b(copy|move|xcopy|robocopy|mklink|copy-item|cpi|move-item|mi|new-item|ni|set-content|add-content|out-file|invoke-webrequest|iwr|start-bitstransfer|urlcache|transfer)\\b|\\s(-o|--output|-outfile)\\s).*(\\\\start menu\\\\programs\\\\startup\\b|shell:(common )?startup\\b|getfolderpath\\((\\[environment\\+specialfolder\\]::)?(common)?startup\\))",
+          ">.*(\\\\start menu\\\\programs\\\\startup\\b|shell:(common )?startup\\b|getfolderpath\\((\\[environment\\+specialfolder\\]::)?(common)?startup\\))"
+        ]
+      }
+    },
+    {
+      "id": "PT-W024",
+      "title": "Program running from a Startup folder",
+      "description": "Legitimate software puts shortcuts in Startup folders, not executables. This also catches entries made through the Windows API, which PT-W023 cannot see.",
+      "severity": "medium",
+      "score": 50,
+      "attack": ["T1547.001"],
+      "match": {
+        "path_contains": ["\\start menu\\programs\\startup\\"]
+      }
+    },
+    {
+      "id": "PT-W025",
+      "title": "Script running from a Startup folder",
+      "description": "A batch file, script or HTA placed in a Startup folder, started at logon through its script host.",
+      "severity": "medium",
+      "score": 50,
+      "attack": ["T1547.001"],
+      "match": {
+        "name": ["cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": ["\\\\start menu\\\\programs\\\\startup\\\\[^\\\\]*\\.(bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|ps1)\\b"]
+      },
+      "except": {
+        "command_line_regex": [
+          "(\\b(copy|move|xcopy|robocopy|mklink|copy-item|cpi|move-item|mi|new-item|ni|set-content|add-content|out-file|invoke-webrequest|iwr|start-bitstransfer|urlcache|transfer)\\b|\\s(-o|--output|-outfile)\\s).*(\\\\start menu\\\\programs\\\\startup\\b|shell:(common )?startup\\b|getfolderpath\\((\\[environment\\+specialfolder\\]::)?(common)?startup\\))",
+          ">.*(\\\\start menu\\\\programs\\\\startup\\b|shell:(common )?startup\\b|getfolderpath\\((\\[environment\\+specialfolder\\]::)?(common)?startup\\))"
+        ]
+      }
+    },
+    {
+      "id": "PT-W026",
+      "title": "Persistence that runs a script host, temp-folder program or URL",
+      "description": "A task, Run key or service whose target is a script host, a shell, a program in a temp or public folder, a network share or a URL. This is the shape most malware persistence takes.",
+      "severity": "high",
+      "score": 75,
+      "attack": ["T1053.005", "T1547.001", "T1543.003"],
+      "match": {
+        "name": ["schtasks.exe", "reg.exe", "sc.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+        "command_line_regex": [
+          "^(\\S*\\\\)?schtasks(\\.exe)?\\s.*[-/]create\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "^(\\S*\\\\)?schtasks(\\.exe)?\\s.*[-/]change\\b.*[-/]tr\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "\\bnew-scheduledtaskaction\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "\\bregister-scheduledtask\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "^(\\S*\\\\)?reg(\\.exe)?\\sadd\\s.*\\\\(currentversion\\\\(run|runonce|runonceex|runservices|runservicesonce)|currentversion\\\\policies\\\\explorer\\\\run)\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "\\b(set|new)-itemproperty\\b.*\\\\(currentversion\\\\(run|runonce|runonceex|runservices|runservicesonce)|currentversion\\\\policies\\\\explorer\\\\run)\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?create\\s.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?config\\s.*\\bbinpath=.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?failure\\s.*\\bcommand=.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
+          "\\bnew-service\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)"
+        ]
+      }
+    },
+    {
       "id": "PT-L001",
       "title": "Web server spawned a shell (Linux)",
       "severity": "critical",
