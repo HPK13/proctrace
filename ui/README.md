@@ -25,7 +25,7 @@ The *VirusTotal* and *ATT&CK* buttons open your browser. Only a validated SHA-25
 
 ## Requirements
 
-- Go 1.24 or newer
+- Go 1.26 or newer (the version `go mod tidy` set in `ui/go.mod` for Wails' dependencies; the agent itself still builds with 1.24)
 - WebView2 runtime (built into Windows 11 and up-to-date Windows 10)
 - Wails CLI:
 
