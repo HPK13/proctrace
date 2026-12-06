@@ -14,10 +14,14 @@ package collector
 //     CreateProcess, so EVENT_HEADER.ProcessId is the creator even when the
 //     ParentProcessID field was spoofed (MITRE T1134.004)
 //
-// What it does not give: the command line. The kernel-process start event
-// carries no command line, so it is read from the new process immediately,
-// as the snapshot collector does. Command-line spoofing (rewriting it after
-// creation) is therefore still not detected.
+// The Kernel-Process start event carries no command line. Reading it from
+// the new process races against the process: tools such as reg.exe or
+// schtasks.exe often exit within milliseconds, before it can be read. So
+// the same session also receives the kernel's classic process events
+// (EVENT_TRACE_SYSTEM_LOGGER_MODE with EVENT_TRACE_FLAG_PROCESS, Windows 8
+// and later), whose start event includes the command line as recorded at
+// creation. cmdJoiner pairs the two. If Windows refuses that mode, the
+// session runs as before and command lines are read from the process only.
 //
 // Event fields are decoded by name with TDH, which reads the provider's
 // manifest, so the code does not depend on the event layout of a
@@ -68,7 +72,10 @@ const (
 	processTraceModeEventRecord    = 0x10000000
 	eventControlCodeEnableProvider = 1
 	traceLevelInformation          = 4
-	keywordProcess                 = 0x10 // WINEVENT_KEYWORD_PROCESS
+	keywordProcess                 = 0x10       // WINEVENT_KEYWORD_PROCESS
+	eventTraceSystemLoggerMode     = 0x02000000 // also receive kernel (SystemTraceProvider) events
+	eventTraceFlagProcess          = 0x00000001 // kernel process events
+	opcodeProcessStart             = 1          // classic kernel Process event: start
 
 	errorAccessDenied         = 5
 	errorInvalidParameter     = 87
@@ -81,10 +88,17 @@ const (
 	recordBuffer   = 4096        // events queued between the ETW thread and the collector
 	exitedKeep     = time.Minute // exited processes kept for late parent lookups
 	maxPropertyLen = 64 << 10    // largest event field accepted from TDH
+
+	cmdWait = 300 * time.Millisecond // how long a start waits for the kernel's command line
+	cmdKeep = 10 * time.Second       // how long an unclaimed kernel command line is kept
 )
 
 // Microsoft-Windows-Kernel-Process {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}.
 var kernelProcessProvider = guid{0x22FB2CD6, 0x0E7B, 0x422B, [8]byte{0xA0, 0xC7, 0x2F, 0xAD, 0x1F, 0xD0, 0xE7, 0x16}}
+
+// ProcessGuid {3D6FA8D0-FE05-11D0-9DDA-00C04FD7BA7C}: the event class of the
+// kernel's classic process events, used as their provider ID.
+var kernelProcessClass = guid{0x3D6FA8D0, 0xFE05, 0x11D0, [8]byte{0x9D, 0xDA, 0x00, 0xC0, 0x4F, 0xD7, 0xBA, 0x7C}}
 
 // Field names in the provider's manifest, kept alive for the program's
 // lifetime because TDH receives raw pointers to them.
@@ -95,12 +109,19 @@ var (
 	propExitTime        = utf16z("ExitTime")
 	propExitCode        = utf16z("ExitCode")
 	propImageName       = utf16z("ImageName")
+
+	// Classic kernel Process event (MOF class Process_V*_TypeGroup1).
+	propKernelProcessID = utf16z("ProcessId")
+	propKernelParentID  = utf16z("ParentId")
+	propKernelCmdLine   = utf16z("CommandLine")
 )
 
 func utf16z(s string) []uint16 { return append(utf16.Encode([]rune(s)), 0) }
 
 // etwRecord is what the ETW callback extracts from one event.
 type etwRecord struct {
+	cmdLine  bool   // a kernel command-line record (pid, ppid, cmd only)
+	cmd      string // command line (cmdLine only)
 	start    bool
 	pid      int
 	ppid     int // as claimed (start only)
@@ -121,6 +142,10 @@ type etwCollector struct {
 	undecoded atomic.Uint64 // TDH could not read a required field
 	devices   deviceMap
 	stopOnce  sync.Once
+
+	kernelCmds bool // the session also receives kernel process events
+	// Where emitted command lines came from, logged at shutdown.
+	cmdKernel, cmdProcess, cmdMissing atomic.Uint64
 }
 
 // active is the collector the ETW callback delivers to. ETW callbacks get
@@ -139,7 +164,9 @@ var eventCallback = syscall.NewCallback(onEvent)
 // every second. The start event carries no command line, so it has to be
 // read from the new process before it exits: the sooner the event arrives,
 // the shorter-lived the processes whose command line can still be read.
-func newProperties(fastFlush bool) ([]uint64, *eventTraceProperties) {
+//
+// kernelCmds adds the kernel's process events (see the file comment).
+func newProperties(fastFlush, kernelCmds bool) ([]uint64, *eventTraceProperties) {
 	size := int(unsafe.Sizeof(eventTraceProperties{})) + 2*(len(ETWSessionName)+1) + 512
 	buf := make([]uint64, (size+7)/8)
 	p := (*eventTraceProperties)(unsafe.Pointer(&buf[0]))
@@ -152,12 +179,16 @@ func newProperties(fastFlush bool) ([]uint64, *eventTraceProperties) {
 		p.LogFileMode |= eventTraceUseMsFlushTimer
 		p.FlushTimer = flushMillis
 	}
+	if kernelCmds {
+		p.LogFileMode |= eventTraceSystemLoggerMode
+		p.EnableFlags = eventTraceFlagProcess
+	}
 	p.LoggerNameOffset = uint32(unsafe.Sizeof(eventTraceProperties{}))
 	return buf, p
 }
 
 func controlTrace(session uint64, code uint32) (*eventTraceProperties, error) {
-	buf, p := newProperties(false)
+	buf, p := newProperties(false, false)
 	var name *uint16
 	if session == 0 {
 		name, _ = syscall.UTF16PtrFromString(ETWSessionName)
@@ -181,50 +212,77 @@ func newETW(interval time.Duration, hooks Hooks) (Collector, error) {
 	}
 	name, _ := syscall.UTF16PtrFromString(ETWSessionName)
 
-	start := func(fastFlush bool) (uint64, syscall.Errno) {
-		buf, p := newProperties(fastFlush)
+	start := func(fastFlush, kernelCmds bool) (uint64, syscall.Errno) {
+		buf, p := newProperties(fastFlush, kernelCmds)
 		var h uint64
 		r, _, _ := procStartTraceW.Call(uintptr(unsafe.Pointer(&h)), uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(p)))
 		runtime.KeepAlive(buf)
 		return h, syscall.Errno(r)
 	}
-	fastFlush := true
-	session, errno := start(fastFlush)
-	if errno == errorAlreadyExists {
-		// Left over from an agent that did not shut down cleanly.
-		controlTrace(0, eventTraceControlStop)
-		session, errno = start(fastFlush)
+	enable := func(session uint64) error {
+		r, _, _ := procEnableTraceEx2.Call(uintptr(session), uintptr(unsafe.Pointer(&kernelProcessProvider)),
+			eventControlCodeEnableProvider, traceLevelInformation, keywordProcess, 0, 0, 0)
+		if r != 0 {
+			return syscall.Errno(r)
+		}
+		return nil
 	}
-	if errno == errorInvalidParameter {
-		// Windows versions without millisecond flush timers.
-		fastFlush = false
-		session, errno = start(fastFlush)
+
+	// Best first: millisecond flushes with kernel command lines; then
+	// without kernel command lines (Windows refused system-logger mode, or
+	// its few system-logger slots are taken); then the 1 s flush timer of
+	// older Windows versions.
+	configs := []struct{ fastFlush, kernelCmds bool }{{true, true}, {true, false}, {false, false}}
+	var (
+		session    uint64
+		errno      syscall.Errno
+		fastFlush  bool
+		kernelCmds bool
+		enableErr  error
+	)
+	for _, cfg := range configs {
+		fastFlush, kernelCmds = cfg.fastFlush, cfg.kernelCmds
+		session, errno = start(fastFlush, kernelCmds)
+		if errno == errorAlreadyExists {
+			// Left over from an agent that did not shut down cleanly.
+			controlTrace(0, eventTraceControlStop)
+			session, errno = start(fastFlush, kernelCmds)
+		}
+		if errno == errorAccessDenied {
+			return nil, errors.New("starting a trace session needs administrator rights")
+		}
+		if errno != 0 {
+			continue
+		}
+		if enableErr = enable(session); enableErr != nil {
+			controlTrace(session, eventTraceControlStop)
+			errno = 1 // try the next configuration
+			continue
+		}
+		break
 	}
-	switch errno {
-	case 0:
-	case errorAccessDenied:
-		return nil, errors.New("starting a trace session needs administrator rights")
-	case errorNoSystemResources:
+	switch {
+	case errno == 0:
+	case enableErr != nil:
+		return nil, fmt.Errorf("EnableTraceEx2: %w", enableErr)
+	case errno == errorNoSystemResources:
 		return nil, errors.New("Windows has no free trace sessions (limit reached)")
 	default:
 		return nil, fmt.Errorf("StartTrace: %w", errno)
 	}
 
-	if !fastFlush {
-		log.Printf("ETW: millisecond flush timer not supported; events are delivered up to 1 s late, so command lines of processes shorter than that may be missing")
+	if !kernelCmds {
+		log.Printf("ETW: kernel command lines unavailable on this system; command lines are read from each new process, so very short-lived processes may have none")
 	}
-
-	r, _, _ := procEnableTraceEx2.Call(uintptr(session), uintptr(unsafe.Pointer(&kernelProcessProvider)),
-		eventControlCodeEnableProvider, traceLevelInformation, keywordProcess, 0, 0, 0)
-	if r != 0 {
-		controlTrace(session, eventTraceControlStop)
-		return nil, fmt.Errorf("EnableTraceEx2: %w", syscall.Errno(r))
+	if !fastFlush {
+		log.Printf("ETW: millisecond flush timer not supported; events are delivered up to 1 s late")
 	}
 	return &etwCollector{
-		interval: interval,
-		hooks:    hooks,
-		session:  session,
-		records:  make(chan etwRecord, recordBuffer),
+		interval:   interval,
+		hooks:      hooks,
+		session:    session,
+		records:    make(chan etwRecord, recordBuffer),
+		kernelCmds: kernelCmds,
 	}, nil
 }
 
@@ -240,6 +298,8 @@ func (c *etwCollector) stopSession() {
 		if n := c.undecoded.Load(); n > 0 {
 			log.Printf("ETW: %d events could not be decoded", n)
 		}
+		log.Printf("ETW: command lines of new processes: %d from the kernel, %d read from the process, %d not captured",
+			c.cmdKernel.Load(), c.cmdProcess.Load(), c.cmdMissing.Load())
 	})
 }
 
@@ -303,6 +363,59 @@ func (c *etwCollector) Run(ctx context.Context, emit EmitFunc) error {
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
 
+	// Starts without a command line wait briefly for the kernel's copy.
+	wait := time.Duration(0)
+	var flush <-chan time.Time
+	if c.kernelCmds {
+		wait = cmdWait
+		t := time.NewTicker(50 * time.Millisecond)
+		defer t.Stop()
+		flush = t.C
+	}
+	joiner := newCmdJoiner(wait, cmdKeep)
+
+	// Events from different CPUs arrive in separate buffers, so an exit can
+	// be delivered before the start it belongs to has been emitted (still
+	// waiting for its command line, or not delivered yet). Such exits are
+	// parked here and applied right after the start.
+	type parkedExit struct {
+		rec etwRecord
+		at  time.Time
+	}
+	parked := map[int]parkedExit{}
+
+	exit := func(rec etwRecord) {
+		p, ok := live[rec.pid]
+		if !ok || (!p.Start.IsZero() && !rec.create.IsZero() && !p.Start.Equal(rec.create)) {
+			return // a process proctrace never saw start
+		}
+		delete(live, rec.pid)
+		delete(seen, keyOf(p))
+		p.End, p.ExitCode = rec.exit, rec.exitCode
+		exited[p.PID], exitedAt[p.PID] = p, time.Now()
+		if c.hooks.OnExit != nil {
+			c.hooks.OnExit(p)
+		}
+	}
+
+	publish := func(p event.Process) {
+		switch {
+		case p.CommandLineSource == CmdFromKernel:
+			c.cmdKernel.Add(1)
+		case p.CommandLine != "":
+			c.cmdProcess.Add(1)
+		default:
+			c.cmdMissing.Add(1)
+		}
+		lineage.Link(&p, live, exited)
+		live[p.PID] = p
+		emit(p, false)
+		if pe, ok := parked[p.PID]; ok {
+			delete(parked, p.PID)
+			exit(pe.rec)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -315,6 +428,12 @@ func (c *etwCollector) Run(ctx context.Context, emit EmitFunc) error {
 			return fmt.Errorf("ETW session ended unexpectedly: %v", err)
 
 		case rec := <-c.records:
+			if rec.cmdLine {
+				if p, ok := joiner.line(rec.pid, rec.ppid, rec.cmd, time.Now()); ok {
+					publish(p)
+				}
+				continue
+			}
 			if rec.start {
 				p := c.started(rec, live)
 				k := keyOf(p)
@@ -322,21 +441,23 @@ func (c *etwCollector) Run(ctx context.Context, emit EmitFunc) error {
 					continue // already listed in the initial snapshot
 				}
 				seen[k] = true
-				lineage.Link(&p, live, exited)
-				live[p.PID] = p
-				emit(p, false)
+				if p, ok := joiner.start(p, time.Now()); ok {
+					publish(p)
+				}
 				continue
 			}
-			p, ok := live[rec.pid]
-			if !ok || (!p.Start.IsZero() && !rec.create.IsZero() && !p.Start.Equal(rec.create)) {
-				continue // a process proctrace never saw start
+			if p, ok := live[rec.pid]; !ok || (!p.Start.IsZero() && !rec.create.IsZero() && !p.Start.Equal(rec.create)) {
+				// Its start is held for a command line or not delivered
+				// yet (the live entry, if any, is an older process with
+				// the same PID): apply the exit once it has been emitted.
+				parked[rec.pid] = parkedExit{rec: rec, at: time.Now()}
+				continue
 			}
-			delete(live, rec.pid)
-			delete(seen, keyOf(p))
-			p.End, p.ExitCode = rec.exit, rec.exitCode
-			exited[p.PID], exitedAt[p.PID] = p, time.Now()
-			if c.hooks.OnExit != nil {
-				c.hooks.OnExit(p)
+			exit(rec)
+
+		case <-flush:
+			for _, p := range joiner.expired(time.Now()) {
+				publish(p)
 			}
 
 		case <-ticker.C:
@@ -344,6 +465,11 @@ func (c *etwCollector) Run(ctx context.Context, emit EmitFunc) error {
 				if time.Since(at) > exitedKeep {
 					delete(exited, pid)
 					delete(exitedAt, pid)
+				}
+			}
+			for pid, pe := range parked {
+				if time.Since(pe.at) > cmdKeep {
+					delete(parked, pid) // its start never came
 				}
 			}
 			if c.hooks.OnScan != nil {
@@ -395,37 +521,22 @@ func (c *etwCollector) started(rec etwRecord, live lineage.Table) event.Process 
 // the call.
 func onEvent(rec *eventRecord) uintptr {
 	c := active.Load()
-	if c == nil || rec.EventHeader.ProviderID != kernelProcessProvider {
+	if c == nil {
 		return 0
 	}
 	var r etwRecord
 	var ok bool
-	switch rec.EventHeader.EventDescriptor.ID {
-	case eventIDProcessStart:
-		r.start = true
-		r.creator = int(rec.EventHeader.ProcessID)
-		var pid, ppid uint32
-		if pid, ok = propUint32(rec, propProcessID); !ok {
-			break
+	switch rec.EventHeader.ProviderID {
+	case kernelProcessProvider:
+		if id := rec.EventHeader.EventDescriptor.ID; id != eventIDProcessStart && id != eventIDProcessStop {
+			return 0
 		}
-		if ppid, ok = propUint32(rec, propParentProcessID); !ok {
-			break
+		r, ok = kernelProcessRecord(rec)
+	case kernelProcessClass:
+		if rec.EventHeader.EventDescriptor.Opcode != opcodeProcessStart {
+			return 0 // exits, and the list of running processes at session start
 		}
-		r.pid, r.ppid = int(pid), int(ppid)
-		r.create, _ = propFiletime(rec, propCreateTime)
-		r.image, _ = propString(rec, propImageName)
-	case eventIDProcessStop:
-		var pid uint32
-		if pid, ok = propUint32(rec, propProcessID); !ok {
-			break
-		}
-		r.pid = int(pid)
-		r.create, _ = propFiletime(rec, propCreateTime)
-		r.exit, _ = propFiletime(rec, propExitTime)
-		if code, ok := propUint32(rec, propExitCode); ok {
-			v := int(int32(code)) // NTSTATUS-style codes read as signed
-			r.exitCode = &v
-		}
+		r, ok = kernelCmdRecord(rec)
 	default:
 		return 0
 	}
@@ -439,6 +550,60 @@ func onEvent(rec *eventRecord) uintptr {
 		c.dropped.Add(1)
 	}
 	return 0
+}
+
+// kernelProcessRecord decodes a Microsoft-Windows-Kernel-Process start or
+// stop event; false means a required field could not be read.
+func kernelProcessRecord(rec *eventRecord) (etwRecord, bool) {
+	var r etwRecord
+	switch rec.EventHeader.EventDescriptor.ID {
+	case eventIDProcessStart:
+		r.start = true
+		r.creator = int(rec.EventHeader.ProcessID)
+		pid, ok := propUint32(rec, propProcessID)
+		if !ok {
+			return r, false
+		}
+		ppid, ok := propUint32(rec, propParentProcessID)
+		if !ok {
+			return r, false
+		}
+		r.pid, r.ppid = int(pid), int(ppid)
+		r.create, _ = propFiletime(rec, propCreateTime)
+		r.image, _ = propString(rec, propImageName)
+	case eventIDProcessStop:
+		pid, ok := propUint32(rec, propProcessID)
+		if !ok {
+			return r, false
+		}
+		r.pid = int(pid)
+		r.create, _ = propFiletime(rec, propCreateTime)
+		r.exit, _ = propFiletime(rec, propExitTime)
+		if code, ok := propUint32(rec, propExitCode); ok {
+			v := int(int32(code)) // NTSTATUS-style codes read as signed
+			r.exitCode = &v
+		}
+	default:
+		return r, false
+	}
+	return r, true
+}
+
+// kernelCmdRecord decodes the command line from a classic kernel process
+// start event.
+func kernelCmdRecord(rec *eventRecord) (etwRecord, bool) {
+	r := etwRecord{cmdLine: true}
+	pid, ok := propUint32(rec, propKernelProcessID)
+	if !ok {
+		return r, false
+	}
+	ppid, ok := propUint32(rec, propKernelParentID)
+	if !ok {
+		return r, false
+	}
+	r.pid, r.ppid = int(pid), int(ppid)
+	r.cmd, _ = propString(rec, propKernelCmdLine) // may be legitimately empty
+	return r, true
 }
 
 // property reads one named field of an event with TDH.

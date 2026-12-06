@@ -78,6 +78,9 @@ func fillDetails(p *event.Process) {
 	}
 	p.Executable = imagePath(h)
 	p.CommandLine = commandLine(h)
+	if p.CommandLine != "" {
+		p.CommandLineSource = CmdFromProcess
+	}
 }
 
 func imagePath(h syscall.Handle) string {

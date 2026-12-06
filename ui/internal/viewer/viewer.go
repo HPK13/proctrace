@@ -69,6 +69,7 @@ type rawAnalysis struct {
 	CreatorPID    int         `json:"creator_pid"`
 	CreatorName   string      `json:"creator_name"`
 	CreatorPath   string      `json:"creator_executable"`
+	CmdSource     string      `json:"command_line_source"`
 }
 
 type rawEntry struct {
@@ -122,6 +123,7 @@ type Proc struct {
 	Name         string      `json:"name"`
 	Path         string      `json:"path"`
 	CommandLine  string      `json:"commandLine"`
+	CmdSource    string      `json:"commandLineSource"` // "kernel", "process" or "" (see docs/schema.md)
 	OriginalName string      `json:"originalName"`
 	SHA256       string      `json:"sha256"`
 	Start        time.Time   `json:"start"`
@@ -217,6 +219,7 @@ func buildProcs(entries []rawEntry) []Proc {
 			Name:         p.Name,
 			Path:         p.Executable,
 			CommandLine:  p.CommandLine,
+			CmdSource:    e.Proctrace.CmdSource,
 			Start:        p.Start,
 			FirstSeen:    e.FirstSeen,
 			Score:        e.RiskScore,
@@ -257,6 +260,7 @@ type Alert struct {
 	Name        string      `json:"name"`
 	Path        string      `json:"path"`
 	CommandLine string      `json:"commandLine"`
+	CmdSource   string      `json:"commandLineSource"`
 	ParentName  string      `json:"parentName"`
 	ParentPID   int         `json:"parentPid"`
 	SHA256      string      `json:"sha256"`
@@ -346,6 +350,7 @@ func parseAlerts(data []byte, partial bool, limit int) []Alert {
 			Name:        ev.Process.Name,
 			Path:        ev.Process.Executable,
 			CommandLine: ev.Process.CommandLine,
+			CmdSource:   ev.Proctrace.CmdSource,
 			Detections:  ev.Proctrace.Detections,
 			ExitCode:    ev.Process.ExitCode,
 			End:         ev.Process.End,

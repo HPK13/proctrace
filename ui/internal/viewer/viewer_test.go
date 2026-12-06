@@ -245,3 +245,21 @@ func TestLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandLineSource(t *testing.T) {
+	line := `{"@timestamp":"2026-12-06T06:39:20Z","event":{"kind":"alert","type":["start"],"risk_score":75},` +
+		`"process":{"pid":16192,"name":"schtasks.exe","command_line":"schtasks /create /tn x"},` +
+		`"proctrace":{"schema_version":1,"command_line_source":"kernel"}}`
+	old := `{"@timestamp":"2026-12-06T06:39:21Z","event":{"kind":"alert","type":["start"],"risk_score":50},` +
+		`"process":{"pid":7,"name":"a.exe"},"proctrace":{"schema_version":1}}`
+	got := parseAlerts([]byte(line+"\n"+old+"\n"), false, 10)
+	if len(got) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	if got[1].CmdSource != "kernel" {
+		t.Errorf("source not read: %+v", got[1])
+	}
+	if got[0].CmdSource != "" {
+		t.Errorf("missing source should stay empty (older agents): %+v", got[0])
+	}
+}

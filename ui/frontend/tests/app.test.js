@@ -68,3 +68,18 @@ test('spoofKind separates PT-W016 alerts from Windows reparenting', () => {
   assert.strictEqual(PT.spoofKind({ spoofed: true, detections: [{ rule_id: 'PT-W016' }] }), 'alert');
   assert.strictEqual(PT.spoofKind(null), '');
 });
+
+test('cmdSourceText explains each source', () => {
+  assert.match(PT.cmdSourceText('kernel'), /kernel/);
+  assert.match(PT.cmdSourceText('process'), /running process/);
+  assert.strictEqual(PT.cmdSourceText(''), '');
+  assert.strictEqual(PT.cmdSourceText(undefined), '');
+});
+
+test('isKernelProcess only matches path-less kernel processes', () => {
+  assert.ok(PT.isKernelProcess({ name: 'Registry', path: '' }));
+  assert.ok(PT.isKernelProcess({ name: 'System', path: '' }));
+  assert.ok(!PT.isKernelProcess({ name: 'System', path: 'C:\\Users\\Public\\System' }));
+  assert.ok(!PT.isKernelProcess({ name: 'reg.exe', path: '' }));
+  assert.ok(!PT.isKernelProcess(null));
+});

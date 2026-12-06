@@ -79,7 +79,12 @@ Then sign out and back in (group membership is read at sign-in) and restart the 
     // from process.parent.pid when the parent was spoofed (rule PT-W016).
     "creator_pid": 6120,
     "creator_name": "WINWORD.EXE",
-    "creator_executable": "C:\\Program Files\\…\\WINWORD.EXE"
+    "creator_executable": "C:\\Program Files\\…\\WINWORD.EXE",
+    // Where process.command_line came from (absent when none was captured):
+    //   "kernel"  recorded by the kernel when the process was created (ETW collector)
+    //   "process" read from the running process afterwards; a process can
+    //             change this copy after it starts
+    "command_line_source": "kernel"
   }
 }
 ```

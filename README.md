@@ -18,7 +18,7 @@ It runs in one of two modes from the same binary:
 
 `"collector": "auto"` (the default) uses ETW when it can start and falls back to snapshot otherwise; the start-up log says which one is running. One-off scans (`-once`) always take a snapshot.
 
-ETW's process-start event doesn't include the command line, so proctrace reads it from the new process the moment the event arrives. That works for all but the shortest-lived processes. A process that rewrites its own command line after starting (command-line spoofing) is still not detected.
+Command lines come from the kernel's own process-start record, which is written when the process is created, so even tools that exit within milliseconds (`reg add`, `schtasks /create`, `certutil -urlcache`) are captured. If Windows refuses that trace mode, proctrace falls back to reading the command line from the new process, which misses the shortest-lived ones. Every event says where its command line came from (`proctrace.command_line_source`), and the GUI says so when none could be captured.
 
 ## What it checks
 
@@ -52,6 +52,7 @@ For every process it records the PID, name, image path, command line, start time
 | PT-W022 | WMI event subscription (event filter or CommandLine/ActiveScript consumer) | T1546.003 |
 | PT-W023 / W024 / W025 | File written into a Startup folder; program or script running from one | T1547.001 |
 | PT-W026 | Any of the above whose target is a script host, shell, temp or public-folder program, network share or URL | T1053.005, T1547.001, T1543.003 |
+| PT-W027 | PowerShell with a hidden window: a weak signal on its own (installers do it), extra weight next to other detections | T1564.003 |
 
 The persistence rules (W018–W026) see entries created with command-line tools, the way most attack scripts and many attackers do it. An entry created directly through the Windows API is only seen when it runs (W024, W025 and the other rules still check the program it starts). A full inventory of startup entries is planned.
 
@@ -294,7 +295,8 @@ contrib/systemd/      systemd unit for Linux
 - [x] Data contract: versioned schema, `state.json` live process table, data folder restricted to admins and a viewers group
 - [x] ETW collector (`Microsoft-Windows-Kernel-Process`): real-time starts and exits, exit codes, real creator
 - [x] Parent-PID spoofing detection (PT-W016)
-- [ ] Command-line spoofing detection (needs a source that records the command line at creation, such as Sysmon or Security event 4688)
+- [x] Command lines recorded by the kernel at process creation, so short-lived processes are covered
+- [ ] Command-line spoofing detection: compare the kernel's command line with the one the process reports later
 - [ ] Detect image tampering: executable missing or changed since the process started
 - [ ] Authenticode signature checks (signed / unsigned / signer name), usable in `except`
 - [x] Run as a Windows service (`install`, `start`, `stop`, `status`, `uninstall`), with restart on failure
