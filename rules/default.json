@@ -104,8 +104,7 @@
           "(^|\\s)[-/](ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s",
           "frombase64string",
           "\\biex\\b|invoke-expression",
-          "downloadstring|downloadfile|invoke-webrequest|\\biwr\\b",
-          "[-/]w(indowstyle)?\\s+hidden"
+          "downloadstring|downloadfile|invoke-webrequest|\\biwr\\b"
         ]
       }
     },
@@ -384,6 +383,18 @@
           "^(\\S*\\\\)?sc(\\.exe)?\\s(\\\\\\\\\\S+\\s+)?failure\\s.*\\bcommand=.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)",
           "\\bnew-service\\b.*(\\\\appdata\\\\local\\\\temp\\\\|\\\\windows\\\\temp\\\\|\\\\users\\\\public\\\\|%(temp|tmp|public)%|\\$env:(temp|tmp|public)\\b|\\b(powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)(\\.exe)?\\b|\\bcmd(\\.exe)?\\s+/[ck]\\b|https?://|\\\\\\\\[a-z0-9.-]+\\\\[^\\\\\\s]+\\\\)"
         ]
+      }
+    },
+    {
+      "id": "PT-W027",
+      "title": "PowerShell started with a hidden window",
+      "description": "Weak signal on its own: installers and management tools hide PowerShell windows all the time (the VS Code updater does). It adds weight to other detections on the same process.",
+      "severity": "low",
+      "score": 35,
+      "attack": ["T1564.003"],
+      "match": {
+        "name": ["powershell.exe", "pwsh.exe"],
+        "command_line_regex": ["(^|\\s)[-/]w(i|in|ind|indo|indow|indows|indowst|indowsty|indowstyl|indowstyle)?\\s+(hidden|1)\\b"]
       }
     },
     {

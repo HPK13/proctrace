@@ -92,7 +92,21 @@ const PT = (() => {
     return (p.detections || []).some(d => d.rule_id === 'PT-W016') ? 'alert' : 'expected';
   }
 
-  return { severity, buildTree, matches, visibleSet, fmtAge, fmtTime, spoofKind };
+  // cmdSourceText explains where a command line came from.
+  function cmdSourceText(src) {
+    if (src === 'kernel') return 'Recorded by the kernel when the process was created.';
+    if (src === 'process') return 'Read from the running process; it could have been changed after the process started.';
+    return '';
+  }
+
+  // isKernelProcess: pseudo-processes the kernel creates itself, which have
+  // no program file and never a command line.
+  const KERNEL_PROCS = new Set(['system', 'registry', 'memory compression', 'secure system', 'idle', 'system idle process']);
+  function isKernelProcess(p) {
+    return !!p && !p.path && KERNEL_PROCS.has(String(p.name || '').toLowerCase());
+  }
+
+  return { severity, buildTree, matches, visibleSet, fmtAge, fmtTime, spoofKind, cmdSourceText, isKernelProcess };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -385,9 +399,17 @@ function startApp() {
     out.push(dl);
 
     out.push(el('h3', {}, 'Command line'));
-    out.push(p.commandLine
-      ? el('pre', { class: 'cmd' }, p.commandLine)
-      : el('p', { class: 'muted' }, 'Not available (the process exited before it could be read, is protected, or command lines are not recorded).'));
+    if (p.commandLine) {
+      out.push(el('pre', { class: 'cmd' }, p.commandLine));
+      const src = PT.cmdSourceText(p.commandLineSource);
+      if (src) out.push(el('p', { class: 'muted small' }, src));
+    } else if (PT.isKernelProcess(p)) {
+      out.push(el('p', { class: 'muted' }, 'None: this is a kernel process with no program file or command line.'));
+    } else {
+      out.push(el('p', { class: 'note' },
+        'Not captured. Rules that look at command lines could not check this process. ' +
+        'This happens when the process exited before its command line could be read and kernel command lines are unavailable, or when the process is protected.'));
+    }
 
     box.replaceChildren(...out);
   }

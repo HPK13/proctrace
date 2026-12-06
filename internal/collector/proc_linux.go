@@ -72,6 +72,9 @@ func readProc(pid int, boot time.Time) (event.Process, error) {
 	}
 	if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil {
 		p.CommandLine = strings.TrimSpace(string(bytes.ReplaceAll(cmd, []byte{0}, []byte{' '})))
+		if p.CommandLine != "" {
+			p.CommandLineSource = CmdFromProcess
+		}
 	}
 	return p, nil
 }

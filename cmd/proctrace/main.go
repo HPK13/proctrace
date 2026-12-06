@@ -162,6 +162,7 @@ func debugCollector(o options, d time.Duration) error {
 	}
 
 	var starts, exits int
+	sources := map[string]int{}
 	hooks := collector.Hooks{OnExit: func(p event.Process) {
 		exits++
 		code := "unknown"
@@ -192,10 +193,15 @@ func debugCollector(o options, d time.Duration) error {
 		if p.CreatorPID != 0 && p.CreatorPID != p.PPID {
 			creator = fmt.Sprintf(" creator=%d(%s)", p.CreatorPID, p.CreatorName)
 		}
-		cmd := "(unavailable: exited before it could be read, or protected)"
+		cmd := "(not captured)"
 		if p.CommandLine != "" {
-			cmd = fmt.Sprintf("%q", redact.Truncate(redact.CommandLine(p.CommandLine), 200))
+			cmd = fmt.Sprintf("%q (%s)", redact.Truncate(redact.CommandLine(p.CommandLine), 200), p.CommandLineSource)
 		}
+		src := p.CommandLineSource
+		if src == "" {
+			src = "not captured"
+		}
+		sources[src]++
 		fmt.Printf("START pid=%-6d ppid=%-6d%s name=%s path=%s cmd=%s\n",
 			p.PID, p.PPID, creator, p.Name, p.Executable, cmd)
 	})
@@ -203,5 +209,9 @@ func debugCollector(o options, d time.Duration) error {
 		return fmt.Errorf("collector: %w", err)
 	}
 	log.Printf("debug: %d starts and %d exits seen", starts, exits)
+	if starts > 0 {
+		log.Printf("debug: command lines: %d from the kernel, %d read from the process, %d not captured",
+			sources["kernel"], sources["process"], sources["not captured"])
+	}
 	return nil
 }

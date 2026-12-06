@@ -16,7 +16,7 @@
   function add(pid, ppid, name, path, extra = {}) {
     procs.push(Object.assign({
       pid, ppid, claimedPpid: ppid, parentName: '', parentStatus: ppid ? 'verified' : 'no_parent',
-      name, path, commandLine: path ? `"${path}"` : '', originalName: name, sha256: path ? H((++pidCounter % 9).toString(16)) : '',
+      name, path, commandLine: path ? `"${path}"` : '', commandLineSource: path ? 'kernel' : '', originalName: name, sha256: path ? H((++pidCounter % 9).toString(16)) : '',
       start: iso(600 - pid / 100), firstSeen: iso(5), score: 0, detections: [], creatorPid: ppid, creatorName: '', spoofed: false,
     }, extra));
   }
@@ -86,6 +86,7 @@
     commandLine: p.commandLine, parentName: p.parentName, parentPid: p.claimedPpid, sha256: p.sha256,
     detections: p.detections, exitCode: null, end: '',
     creatorPid: p.creatorPid, creatorName: p.creatorName, creatorPath: p.creatorPath || '', spoofed: p.spoofed,
+    commandLineSource: p.commandLineSource,
   })).reverse();
   alerts.unshift({ time: iso(0.5), type: 'end', score: 75, pid: 8020, name: 'scvhost.exe', path: 'C:\\Users\\Public\\scvhost.exe',
     commandLine: 'scvhost.exe -n 120 127.0.0.1', parentName: 'explorer.exe', parentPid: 3220, sha256: H('e4'),

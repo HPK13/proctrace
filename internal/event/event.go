@@ -78,6 +78,12 @@ type Process struct {
 	CreatorPID        int    `json:"-"`
 	CreatorName       string `json:"-"`
 	CreatorExecutable string `json:"-"`
+
+	// CommandLineSource says where CommandLine came from: "kernel" (recorded
+	// when the process was created) or "process" (read from the running
+	// process). Empty when there is no command line. Written under
+	// proctrace.command_line_source.
+	CommandLineSource string `json:"-"`
 }
 
 // Detection is one rule that matched a process.
@@ -129,6 +135,10 @@ type Analysis struct {
 	CreatorPID        int    `json:"creator_pid,omitempty"`
 	CreatorName       string `json:"creator_name,omitempty"`
 	CreatorExecutable string `json:"creator_executable,omitempty"`
+
+	// CommandLineSource is "kernel" or "process"; absent when no command
+	// line was captured (see docs/schema.md).
+	CommandLineSource string `json:"command_line_source,omitempty"`
 }
 
 // NewAnalysis builds the proctrace block for p.
@@ -140,6 +150,7 @@ func NewAnalysis(p Process, dets []Detection) Analysis {
 		CreatorPID:        p.CreatorPID,
 		CreatorName:       p.CreatorName,
 		CreatorExecutable: p.CreatorExecutable,
+		CommandLineSource: p.CommandLineSource,
 	}
 }
 
